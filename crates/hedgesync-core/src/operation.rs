@@ -105,20 +105,22 @@ impl TextOperation {
     }
 
     pub fn apply(&self, doc: &str) -> Result<String, OtError> {
-        if utf16_len(doc) != self.base_len {
-            return err(format!(
-                "operation base length {} does not match document length {}",
-                self.base_len,
-                utf16_len(doc)
-            ));
-        }
-        let mut out = String::with_capacity(doc.len());
+        // The length check happens on the way: the retains and deletes must
+        // consume exactly the document (one pass over it, not two).
+        let mismatch = || {
+            err(format!("operation base length {} does not match document length {}", self.base_len, utf16_len(doc)))
+        };
+        let mut out = String::with_capacity(doc.len() + self.target_len.saturating_sub(self.base_len));
         let mut rest = doc;
         for op in &self.ops {
             match op {
                 Op::Retain(n) => {
                     let Some((head, tail)) = split_at_utf16(rest, *n) else {
-                        return err("retain splits a surrogate pair or runs past the end");
+                        return if utf16_len(doc) != self.base_len {
+                            mismatch()
+                        } else {
+                            err("retain splits a surrogate pair")
+                        };
                     };
                     out.push_str(head);
                     rest = tail;
@@ -126,11 +128,18 @@ impl TextOperation {
                 Op::Insert(s) => out.push_str(s),
                 Op::Delete(n) => {
                     let Some((_, tail)) = split_at_utf16(rest, *n) else {
-                        return err("delete splits a surrogate pair or runs past the end");
+                        return if utf16_len(doc) != self.base_len {
+                            mismatch()
+                        } else {
+                            err("delete splits a surrogate pair")
+                        };
                     };
                     rest = tail;
                 }
             }
+        }
+        if !rest.is_empty() {
+            return mismatch();
         }
         Ok(out)
     }
@@ -351,6 +360,21 @@ mod tests {
             })
             .min()
             .unwrap()
+    }
+
+    #[test]
+    fn apply_rejects_documents_of_the_wrong_length() {
+        let mut op = TextOperation::new();
+        op.retain(2).insert("x").retain(1);
+        assert_eq!(op.apply("abc").unwrap(), "abxc");
+        for doc in ["ab", "abcd", "", "a😀"] {
+            let e = op.apply(doc).unwrap_err();
+            assert!(e.0.contains("does not match document length") || e.0.contains("surrogate"), "{doc:?}: {e:?}");
+        }
+        assert!(op.apply("abcd").unwrap_err().0.contains("does not match document length 4"));
+        let mut del = TextOperation::new();
+        del.delete(1).retain(1);
+        assert!(del.apply("😀").unwrap_err().0.contains("surrogate"));
     }
 
     #[test]
