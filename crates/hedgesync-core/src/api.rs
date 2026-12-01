@@ -9,7 +9,7 @@
 use serde_json::Value;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::note_ref::{decode_uri_component, encode_uri_component, parse_note_url, NoteRef};
+use crate::note_ref::{decode_uri_component, encode_uri_component, NoteRef};
 
 /// A request to send as is (no redirect following).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,10 +223,16 @@ impl Api {
             if resp.status == 409 {
                 return Err(Error::new(ErrorKind::Forbidden, "could not create the note: the name is taken"));
             }
-            let target = redirect_target(&server, resp, "create the note")?;
-            let created = parse_note_url(target.as_str())
-                .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not create the note: {e}")))?;
-            Ok(NoteRef { server_url: server, note_id: created.note_id })
+            let path = redirect_target(&server, resp, "create the note")?;
+            let note_id = path
+                .strip_prefix(&format!("{}/", base_path(&server)))
+                .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default())
+                .filter(|id| !id.is_empty())
+                .and_then(decode_uri_component)
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::Protocol, format!("could not create the note: unexpected redirect to {path}"))
+                })?;
+            Ok(NoteRef { server_url: server, note_id })
         })
     }
 
@@ -239,9 +245,9 @@ impl Api {
         };
         let server = self.server_url.clone();
         Call::new(self.request("GET", &Self::note_path(note_id, action)), move |resp| {
-            let target = redirect_target(&server, resp, "look up the note")?;
-            public_name(&server, &target, prefix)?;
-            Ok(target.to_string())
+            let path = redirect_target(&server, resp, "look up the note")?;
+            public_name(&server, &path, prefix)?;
+            Ok(format!("{}{path}", origin(&server).map(|o| o.serialize()).unwrap_or_default()))
         })
     }
 
@@ -250,8 +256,8 @@ impl Api {
     pub fn published_name(&self, note_id: &str) -> Call<String> {
         let server = self.server_url.clone();
         Call::new(self.request("GET", &Self::note_path(note_id, "/publish")), move |resp| {
-            let target = redirect_target(&server, resp, "look up the note")?;
-            public_name(&server, &target, "s")
+            let path = redirect_target(&server, resp, "look up the note")?;
+            public_name(&server, &path, "s")
         })
     }
 
@@ -366,26 +372,73 @@ pub fn identity(api: &Api, public_id: String, info: &NoteMetadata) -> Result<Not
     Ok(NoteIdentity { server_url: api.server_url.clone(), public_id, created })
 }
 
-/// The name in a `/{prefix}/{name}` URL on the server.
-fn public_name(server: &str, target: &url::Url, prefix: &str) -> Result<String> {
-    let base = url::Url::parse(server).map(|u| u.path().trim_end_matches('/').to_owned()).unwrap_or_default();
-    target
-        .path()
-        .strip_prefix(&format!("{base}/{prefix}/"))
+/// The name in a `/{prefix}/{name}` path on the server.
+fn public_name(server: &str, path: &str, prefix: &str) -> Result<String> {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.strip_prefix(&format!("{}/{prefix}/", base_path(server)))
         .filter(|s| !s.is_empty() && !s.contains('/'))
         .and_then(decode_uri_component)
         .ok_or_else(|| {
             // A missing note's /publish redirects back to the editor page.
-            Error::new(
-                ErrorKind::Protocol,
-                format!("could not look up the note: unexpected redirect to {}", target.path()),
-            )
+            Error::new(ErrorKind::Protocol, format!("could not look up the note: unexpected redirect to {path}"))
         })
 }
 
-/// The URL a redirect answer points to, resolved against the server; an
+/// The scheme, host and port of an absolute `http(s)` URL, compared
+/// case-insensitively with default ports filled in. Hosts are compared as
+/// written: no IDNA, which would cost the WASM build Unicode tables.
+#[derive(Debug, PartialEq, Eq)]
+struct Origin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl Origin {
+    fn serialize(&self) -> String {
+        let default = if self.scheme == "https" { 443 } else { 80 };
+        if self.port == default {
+            format!("{}://{}", self.scheme, self.host)
+        } else {
+            format!("{}://{}:{}", self.scheme, self.host, self.port)
+        }
+    }
+}
+
+/// The origin of an absolute URL and the rest (path, query, fragment).
+fn split_url(url: &str) -> Option<(Origin, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = match authority.rfind(':') {
+        Some(i) if !authority[i..].contains(']') => (&authority[..i], authority[i + 1..].parse().ok()?),
+        _ => (authority, default),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((Origin { scheme, host: host.to_ascii_lowercase(), port }, path))
+}
+
+fn origin(server: &str) -> Option<Origin> {
+    split_url(server).map(|(o, _)| o)
+}
+
+/// The server's path prefix, without a trailing slash (`""` at the root).
+fn base_path(server: &str) -> &str {
+    split_url(server).map(|(_, p)| p.split(['?', '#']).next().unwrap_or_default()).unwrap_or("").trim_end_matches('/')
+}
+
+/// The path (with query) a redirect answer points to on the server; an
 /// error unless it stays on the server's origin.
-fn redirect_target(server: &str, resp: &HttpResponse, what: &str) -> Result<url::Url> {
+fn redirect_target(server: &str, resp: &HttpResponse, what: &str) -> Result<String> {
     if !(300..400).contains(&resp.status) {
         check_status(resp.status, what)?;
         return Err(Error::new(
@@ -395,22 +448,36 @@ fn redirect_target(server: &str, resp: &HttpResponse, what: &str) -> Result<url:
     }
     let location = resp
         .header("location")
+        .map(str::trim)
         .ok_or_else(|| Error::new(ErrorKind::Protocol, format!("could not {what}: redirect without a location")))?;
-    let base = url::Url::parse(&format!("{server}/"))
-        .map_err(|e| Error::new(ErrorKind::Protocol, format!("bad server URL: {e}")))?;
-    let target = base
-        .join(location)
-        .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not {what}: bad redirect ({e})")))?;
-    if target.origin() != base.origin() {
-        return Err(Error::new(
-            ErrorKind::Protocol,
-            format!(
-                "could not {what}: the server redirected to another site ({})",
-                target.origin().ascii_serialization()
-            ),
-        ));
+    let server_origin =
+        origin(server).ok_or_else(|| Error::new(ErrorKind::Protocol, format!("bad server URL: {server}")))?;
+    let absolute;
+    let location = match location.strip_prefix("//") {
+        Some(rest) => {
+            absolute = format!("{}://{rest}", server_origin.scheme);
+            absolute.as_str()
+        }
+        None => location,
+    };
+    if location.starts_with('/') {
+        return Ok(location.to_owned());
     }
-    Ok(target)
+    match split_url(location) {
+        Some((o, path)) if o == server_origin => {
+            Ok(if path.starts_with('/') { path.to_owned() } else { format!("/{path}") })
+        }
+        Some((o, _)) => Err(Error::new(
+            ErrorKind::Protocol,
+            format!("could not {what}: the server redirected to another site ({})", o.serialize()),
+        )),
+        None if location.contains("://") => Err(Error::new(
+            ErrorKind::Protocol,
+            format!("could not {what}: the server redirected to an unsupported URL"),
+        )),
+        // Relative to the server's base path.
+        None => Ok(format!("{}/{location}", base_path(server))),
+    }
 }
 
 fn json(resp: &HttpResponse, what: &str) -> Result<Value> {
@@ -480,6 +547,25 @@ mod tests {
         assert_eq!(
             api.info("n").finish(&HttpResponse { status: 404, ..Default::default() }).unwrap_err().kind(),
             ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn redirects_must_stay_on_the_server() {
+        let api = Api::new("https://MD.example:443/pad", None);
+        let id = |to: &str| api.create(&CreateNote::default()).finish(&redirect(to)).map(|n| n.note_id);
+        assert_eq!(id("https://md.example/pad/abc").unwrap(), "abc");
+        assert_eq!(id("HTTPS://md.EXAMPLE:443/pad/abc?both").unwrap(), "abc");
+        assert_eq!(id("//md.example/pad/abc").unwrap(), "abc");
+        assert_eq!(id("abc").unwrap(), "abc", "relative to the base path");
+        for elsewhere in ["https://md.example:8443/pad/abc", "http://md.example/pad/abc", "https://other/pad/abc"] {
+            assert_eq!(id(elsewhere).unwrap_err().kind(), ErrorKind::Protocol, "{elsewhere}");
+        }
+        assert_eq!(id("/other/abc").unwrap_err().kind(), ErrorKind::Protocol, "outside the base path");
+        let v6 = Api::new("http://[::1]:3000", None);
+        assert_eq!(
+            v6.public_url("n", PublicView::Published).finish(&redirect("http://[::1]:3000/s/x")).unwrap(),
+            "http://[::1]:3000/s/x"
         );
     }
 
