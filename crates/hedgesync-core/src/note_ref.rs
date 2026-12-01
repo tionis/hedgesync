@@ -141,6 +141,9 @@ pub fn normalize_server_url(server: &str) -> Result<String, BindingError> {
     let Ok(url) = Url::parse(server) else {
         return invalid(format!("Invalid HedgeDoc server URL: {server}"));
     };
+    if !matches!(url.scheme(), "http" | "https") {
+        return invalid(format!("HedgeDoc server URLs must start with http:// or https://: {server}"));
+    }
     Ok(format!("{}{}", url.origin().ascii_serialization(), url.path().trim_end_matches('/')))
 }
 

@@ -20,7 +20,7 @@ plugin({
 const { resolveReferenceValue } = await import(`${pluginRoot}/src/frontmatter.ts`);
 const { splitMarkdownContent } = await import(`${pluginRoot}/src/markdown.ts`);
 
-const servers = ['https://md.example.org', 'https://md.example.org/', 'https://MD.Example.org:443/pad/', 'http://localhost:3000', '', 'not a url'];
+const servers = ['https://md.example.org', 'https://md.example.org/', 'https://MD.Example.org:443/pad/', 'http://localhost:3000', '', 'not a url', 'ftp://md.example', 'file:///x', 'mailto:x'];
 const values: unknown[] = [
   'https://md.example.org/abc123',
   'https://md.example.org/abc123/',
@@ -57,6 +57,8 @@ const values: unknown[] = [
   42,
   true,
   ['https://md.example.org/abc'],
+  { serverUrl: 'ftp://md.example', noteId: 'abc' },
+  { server: 'file:///x', id: 'abc' },
   {},
   { url: 'https://md.example.org/abc' },
   { href: 'https://md.example.org/pad/abc' },
