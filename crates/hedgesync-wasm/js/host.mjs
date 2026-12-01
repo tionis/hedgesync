@@ -51,6 +51,10 @@ export class LiveSession {
   setText(text) { this.call(() => this.session.setText(text, now())); }
   merge(base, local) { return JSON.parse(this.call(() => this.session.merge(base, local, now()))); }
   replaceIfUnchanged(base, local) { return this.call(() => this.session.replaceIfUnchanged(base, local, now())); }
+  /** Everyone connected, this session included (`self: true`). */
+  get users() { return JSON.parse(this.session.users()); }
+  /** Show others our cursor ({line, ch}, ch in UTF-16 units), or hide it (null). */
+  setCursor(cursor) { this.call(() => cursor ? this.session.setCursor(cursor.line, cursor.ch) : this.session.setCursor()); }
 
   /** Resolve once the server acknowledged every local edit. */
   flush(timeoutMs) {

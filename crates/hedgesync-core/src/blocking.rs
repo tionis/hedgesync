@@ -14,6 +14,7 @@ use tungstenite::{HandshakeError, Message, WebSocket};
 use crate::error::{Error, ErrorKind, Result};
 use crate::merge::Merge;
 use crate::note_ref::{encode_uri_component, parse_note_url, NoteRef};
+use crate::presence::{Cursor, User};
 use crate::session::{Action, Backoff, Event, NoteInfo, Session, SessionConfig, Timestamp};
 use crate::TextOperation;
 
@@ -458,6 +459,28 @@ impl LiveSession {
 
     fn now(&self) -> Timestamp {
         Timestamp::from_millis(self.origin.elapsed().as_millis() as u64)
+    }
+
+    /// Everyone connected to the note, this session included.
+    pub fn users(&self) -> impl Iterator<Item = &User> {
+        self.session.users()
+    }
+
+    /// Everyone else connected to the note.
+    pub fn others(&self) -> impl Iterator<Item = &User> {
+        self.session.others()
+    }
+
+    /// This session's own entry among the users, once the server listed it.
+    pub fn own_user(&self) -> Option<&User> {
+        self.session.own_user()
+    }
+
+    /// Show others where this session's cursor is (`None`: hide it). Changes
+    /// arrive as [`Event::Presence`].
+    pub fn set_cursor(&mut self, cursor: Option<Cursor>) -> Result<()> {
+        self.session.set_cursor(cursor);
+        self.perform_actions()
     }
 
     pub fn submit(&mut self, operation: TextOperation) -> Result<()> {

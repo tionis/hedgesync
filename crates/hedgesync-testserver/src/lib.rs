@@ -153,6 +153,21 @@ enum Out {
 struct Conn {
     note: usize,
     tx: Sender<Out>,
+    /// Account ID, for signed-in sessions.
+    user: Option<String>,
+    color: String,
+    cursor: Value,
+}
+
+impl Conn {
+    /// The user as HedgeDoc describes it (`buildUserOutData`).
+    fn out(&self, sid: &str) -> Value {
+        json!({
+            "id": sid, "login": self.user.is_some(), "userid": self.user,
+            "name": self.user.clone().unwrap_or_else(|| format!("Guest {sid}")),
+            "color": self.color, "photo": null, "cursor": self.cursor, "idle": false, "type": "xs",
+        })
+    }
 }
 
 struct HistoryItem {
@@ -222,6 +237,19 @@ impl State {
             if c.note == note && Some(sid.as_str()) != except {
                 let _ = c.tx.send(Out::Frame(frame.to_owned()));
             }
+        }
+    }
+
+    fn online_users(&self, note: usize) -> String {
+        let users: Vec<Value> = self.conns.iter().filter(|(_, c)| c.note == note).map(|(sid, c)| c.out(sid)).collect();
+        socketio::event("online users", &[json!({ "users": users })])
+    }
+
+    /// A session left: tell the others, as HedgeDoc does.
+    fn leave(&mut self, sid: &str) {
+        if let Some(conn) = self.conns.remove(sid) {
+            self.broadcast(conn.note, None, &socketio::event("client_left", &[Value::from(sid)]));
+            self.broadcast(conn.note, None, &self.online_users(conn.note));
         }
     }
 
@@ -686,7 +714,7 @@ fn realtime(mut stream: TcpStream, req: Request, shared: &Shared) -> std::io::Re
 
     let (tx, rx) = channel();
     let result = socket_loop(&mut ws, shared, &sid, user, &note_name, tx, rx);
-    shared.state.lock().unwrap().conns.remove(&sid);
+    shared.state.lock().unwrap().leave(&sid);
     let _ = ws.close(None);
     let _ = ws.flush();
     result
@@ -747,7 +775,7 @@ fn socket_loop(
                     return Ok(());
                 }
             }
-            Packet::Connected => {
+            Packet::Connected(_) => {
                 let _ = tx.send(Out::Frame(format!("40{}", json!({ "sid": sid }))));
                 // Find the note without creating it, as HedgeDoc's realtime does.
                 let Some(i) = state.find(note_name) else {
@@ -760,11 +788,16 @@ fn socket_loop(
                     let _ = tx.send(Out::Close);
                     continue;
                 }
-                state.conns.insert(sid.to_owned(), Conn { note: i, tx: tx.clone() });
+                let color = format!("#{:06x}", (state.counter * 0x2f_6b_3d) & 0xff_ff_ff);
+                state.conns.insert(
+                    sid.to_owned(),
+                    Conn { note: i, tx: tx.clone(), user: user.clone(), color, cursor: Value::Null },
+                );
                 state.visit(user.as_deref(), i);
                 let note = &state.notes[i];
                 let doc = json!({ "str": note.text, "revision": note.operations.len(), "clients": {}, "force": false });
                 let _ = tx.send(Out::Frame(socketio::event("doc", &[doc])));
+                state.broadcast(i, None, &state.online_users(i));
             }
             _ => {}
         }
@@ -808,6 +841,19 @@ fn on_event(state: &mut State, sid: &str, user: Option<&str>, name: &str, args: 
                 return false;
             }
             let _ = tx.send(Out::Frame(socketio::event("ack", &[Value::from(revision)])));
+        }
+        "online users" => {
+            let _ = tx.send(Out::Frame(state.online_users(i)));
+        }
+        "cursor focus" | "cursor activity" => {
+            let conn = state.conns.get_mut(sid).expect("connected");
+            conn.cursor = args.first().cloned().unwrap_or(Value::Null);
+            let frame = socketio::event(name, &[conn.out(sid)]);
+            state.broadcast(i, Some(sid), &frame);
+        }
+        "cursor blur" => {
+            state.conns.get_mut(sid).expect("connected").cursor = Value::Null;
+            state.broadcast(i, Some(sid), &socketio::event("cursor blur", &[json!({ "id": sid })]));
         }
         "get_operations" => {
             let base = args.first().and_then(Value::as_u64).unwrap_or(0) as usize;

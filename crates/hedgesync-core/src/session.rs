@@ -13,7 +13,7 @@
 //!
 //! Time is a caller-supplied [`Timestamp`] on any monotonic clock.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -22,6 +22,7 @@ use crate::diff::diff;
 use crate::error::{Error, ErrorKind, Result};
 use crate::merge::{self, Merge};
 use crate::operation::{OtError, TextOperation};
+use crate::presence::{Cursor, User};
 use crate::socketio::{self, Packet};
 use crate::text::utf16_len;
 
@@ -163,6 +164,10 @@ pub enum Event {
     /// Every local edit has been acknowledged.
     Synchronized,
     NoteInfo(NoteInfo),
+    /// Who has the note open, or where their cursors are, changed; read
+    /// [`Session::users`]. Also sent when the connection drops (the list
+    /// empties until the reconnect).
+    Presence,
     /// The connection dropped; a reconnect is scheduled.
     Disconnected {
         error: Error,
@@ -220,6 +225,11 @@ pub struct Session {
     refresh_deadline: Option<Timestamp>,
     ack_deadline: Option<Timestamp>,
     catch_up: Option<CatchUp>,
+    // Presence.
+    socket_id: Option<String>,
+    users: BTreeMap<String, User>,
+    local_cursor: Option<Cursor>,
+    cursor_shared: bool,
     // Document state.
     text: String,
     server_text: String,
@@ -246,6 +256,10 @@ impl Session {
             refresh_deadline: None,
             ack_deadline: None,
             catch_up: None,
+            socket_id: None,
+            users: BTreeMap::new(),
+            local_cursor: None,
+            cursor_shared: false,
             text: String::new(),
             server_text: String::new(),
             revision: 0,
@@ -296,6 +310,49 @@ impl Session {
 
     pub fn note_info(&self) -> &NoteInfo {
         &self.info
+    }
+
+    /// Everyone connected to the note, this session included, by connection ID.
+    pub fn users(&self) -> impl Iterator<Item = &User> {
+        self.users.values()
+    }
+
+    /// This session's own entry in [`Session::users`], once the server has
+    /// listed it.
+    pub fn own_user(&self) -> Option<&User> {
+        self.socket_id.as_ref().and_then(|id| self.users.get(id))
+    }
+
+    /// Everyone else connected to the note.
+    pub fn others(&self) -> impl Iterator<Item = &User> {
+        let own = self.socket_id.clone();
+        self.users.values().filter(move |u| Some(&u.id) != own.as_ref())
+    }
+
+    /// Show others where this session's cursor is (`None`: the editor lost
+    /// focus). Kept across reconnects; sent once the document is loaded.
+    pub fn set_cursor(&mut self, cursor: Option<Cursor>) {
+        if cursor == self.local_cursor && (cursor.is_some() == self.cursor_shared || self.conn != Conn::Live) {
+            return;
+        }
+        self.local_cursor = cursor;
+        self.send_cursor();
+    }
+
+    fn send_cursor(&mut self) {
+        if self.conn != Conn::Live {
+            return;
+        }
+        let frame = match self.local_cursor {
+            None if !self.cursor_shared => return,
+            None => socketio::event("cursor blur", &[]),
+            Some(c) => {
+                let name = if self.cursor_shared { "cursor activity" } else { "cursor focus" };
+                socketio::event(name, &[c.to_json()])
+            }
+        };
+        self.cursor_shared = self.local_cursor.is_some();
+        self.actions.push_back(Action::Send(frame));
     }
 
     pub fn is_ready(&self) -> bool {
@@ -374,7 +431,8 @@ impl Session {
                     self.desync(e);
                 }
             }
-            Packet::Connected | Packet::Pong | Packet::Other => {}
+            Packet::Connected(sid) => self.socket_id = sid,
+            Packet::Pong | Packet::Other => {}
         }
     }
 
@@ -456,11 +514,19 @@ impl Session {
                 format!("only the note's owner can {what}; sign in first"),
             ));
         }
-        if self.info.owner.is_none() {
+        let Some(owner) = &self.info.owner else {
             return Err(Error::new(
                 ErrorKind::Forbidden,
                 format!("the note has no owner (it was created anonymously), so nobody can {what}"),
             ));
+        };
+        if let Some(me) = self.own_user().and_then(|u| u.user_id.as_ref()) {
+            if me != owner {
+                return Err(Error::new(
+                    ErrorKind::Forbidden,
+                    format!("only the note's owner can {what}, and this session belongs to another account"),
+                ));
+            }
         }
         Ok(())
     }
@@ -558,7 +624,9 @@ impl Session {
                 }
                 self.conn = Conn::Live;
                 self.attempts = 0;
+                self.cursor_shared = false;
                 self.actions.push_back(Action::Send(socketio::event("refresh", &[])));
+                self.send_cursor();
                 if !self.ever_loaded {
                     self.ever_loaded = true;
                     self.text = text.clone();
@@ -582,6 +650,33 @@ impl Session {
                 self.events.push_back(Event::NoteInfo(self.info.clone()));
                 if self.refresh_deadline.take().is_some() {
                     self.emit_ready();
+                }
+            }
+            "online users" => {
+                self.users = arg(0)["users"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(User::from_json)
+                    .map(|u| (u.id.clone(), u))
+                    .collect();
+                self.events.push_back(Event::Presence);
+            }
+            "user status" | "cursor focus" | "cursor activity" => {
+                if let Some(user) = User::from_json(&arg(0)) {
+                    self.users.insert(user.id.clone(), user);
+                    self.events.push_back(Event::Presence);
+                }
+            }
+            "cursor blur" => {
+                if let Some(user) = arg(0)["id"].as_str().and_then(|id| self.users.get_mut(id)) {
+                    user.cursor = None;
+                    self.events.push_back(Event::Presence);
+                }
+            }
+            "client_left" => {
+                if arg(0).as_str().and_then(|id| self.users.remove(id)).is_some() {
+                    self.events.push_back(Event::Presence);
                 }
             }
             "permission" => {
@@ -884,6 +979,12 @@ impl Session {
         self.refresh_deadline = None;
         self.ack_deadline = None;
         self.catch_up = None;
+        self.cursor_shared = false;
+        self.socket_id = None;
+        if !self.users.is_empty() {
+            self.users.clear();
+            self.events.push_back(Event::Presence);
+        }
         let backoff = match &self.config.reconnect {
             Some(b) if self.ever_loaded && b.max_attempts.is_none_or(|max| self.attempts < max) => b.clone(),
             _ => return self.stop_without_close(error),

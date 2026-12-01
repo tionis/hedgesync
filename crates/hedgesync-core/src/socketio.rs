@@ -15,8 +15,9 @@ pub enum Packet {
     Close,
     Ping,
     Pong,
-    /// Socket.IO connected to the namespace.
-    Connected,
+    /// Socket.IO connected to the namespace, with the socket's ID (which
+    /// HedgeDoc uses as this connection's user ID).
+    Connected(Option<String>),
     /// Socket.IO connect refused (the server's message).
     ConnectError(String),
     /// Socket.IO disconnect from the server side.
@@ -62,7 +63,10 @@ fn decode_socketio(s: &str) -> Result<Packet, String> {
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
     rest = &rest[digits..];
     match kind {
-        '0' => Ok(Packet::Connected),
+        '0' => {
+            let v: Value = serde_json::from_str(rest).unwrap_or(Value::Null);
+            Ok(Packet::Connected(v["sid"].as_str().map(str::to_owned)))
+        }
         '1' => Ok(Packet::Disconnect),
         '2' => {
             let v: Value = serde_json::from_str(rest).map_err(|e| format!("bad event payload: {e}"))?;
@@ -131,7 +135,8 @@ mod tests {
             Packet::Open { ping_interval: 100, ping_timeout: 50 }
         );
         assert_eq!(decode("2").unwrap(), Packet::Ping);
-        assert_eq!(decode(r#"40{"sid":"y"}"#).unwrap(), Packet::Connected);
+        assert_eq!(decode(r#"40{"sid":"y"}"#).unwrap(), Packet::Connected(Some("y".into())));
+        assert_eq!(decode("40").unwrap(), Packet::Connected(None));
         assert_eq!(decode(r#"42["ack",3]"#).unwrap(), Packet::Event("ack".into(), vec![json!(3)]));
         assert_eq!(decode(r#"44{"message":"AUTH failed"}"#).unwrap(), Packet::ConnectError("AUTH failed".into()));
     }

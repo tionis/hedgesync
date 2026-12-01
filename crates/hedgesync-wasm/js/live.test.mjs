@@ -75,3 +75,22 @@ test('silently dropped edits are reported as forbidden', async () => {
   live.setText('y');
   await assert.rejects(live.flush(), (e) => e.kind === 'forbidden');
 });
+
+/** Resolve once `cond()` holds, checking now and after every event. */
+const until = (session, cond) => cond() ? Promise.resolve() : session.waitFor(() => cond());
+
+test('cursors reach other clients', async () => {
+  const url = await startServer({ note: 'one\ntwo' });
+  const a = await open(url, 'note');
+  const b = await open(url, 'note');
+  const others = (s) => s.users.filter(u => !u.self);
+  await until(b, () => others(b).length === 1 && b.users.some(u => u.self));
+  a.setCursor({ line: 1, ch: 2 });
+  await until(b, () => others(b)[0]?.cursor?.line === 1);
+  assert.deepEqual(others(b)[0].cursor, { line: 1, ch: 2 });
+  a.setCursor(null);
+  await until(b, () => others(b)[0]?.cursor === null);
+  a.stop();
+  await until(b, () => others(b).length === 0);
+  b.stop();
+});

@@ -103,6 +103,7 @@ impl WasmSession {
                     json!({ "type": "disconnected", "error": error_json(&error), "retryAt": retry_at.as_millis() })
                 }
                 Event::Deleted => json!({ "type": "deleted" }),
+                Event::Presence => json!({ "type": "presence" }),
                 Event::Stopped(error) => json!({ "type": "stopped", "error": error_json(&error) }),
             }
             .to_string()
@@ -165,6 +166,33 @@ impl WasmSession {
     #[wasm_bindgen(js_name = replaceIfUnchanged)]
     pub fn replace_if_unchanged(&mut self, base: &str, local: &str, now: f64) -> Result<bool, JsError> {
         self.inner.replace_if_unchanged(base, local, ts(now)).map_err(js_error)
+    }
+
+    /// Everyone connected to the note: `[{"id","userId","login","name",
+    /// "color","photo","cursor":{"line","ch"}|null,"idle","self"}]`, with
+    /// cursor columns in UTF-16 code units.
+    pub fn users(&self) -> String {
+        let own = self.inner.own_user().map(|u| u.id.clone());
+        let users: Vec<Value> = self
+            .inner
+            .users()
+            .map(|u| {
+                json!({
+                    "id": u.id, "userId": u.user_id, "login": u.login, "name": u.name, "color": u.color,
+                    "photo": u.photo, "cursor": u.cursor.map(|c| json!({ "line": c.line, "ch": c.ch })),
+                    "idle": u.idle, "self": Some(&u.id) == own.as_ref(),
+                })
+            })
+            .collect();
+        Value::Array(users).to_string()
+    }
+
+    /// Show others this session's cursor (zero-based line, column in UTF-16
+    /// code units); call without arguments to hide it.
+    #[wasm_bindgen(js_name = setCursor)]
+    pub fn set_cursor(&mut self, line: Option<u32>, ch: Option<u32>) {
+        let cursor = line.zip(ch).map(|(line, ch)| hedgesync_core::Cursor { line, ch });
+        self.inner.set_cursor(cursor);
     }
 }
 
