@@ -180,6 +180,31 @@ fn cancel_from_another_thread_is_prompt() {
 }
 
 #[test]
+fn cancel_while_opening_is_prompt() {
+    // A server that accepts the connection and never answers the handshake.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let held: Vec<_> = listener.incoming().take(1).collect();
+        std::thread::sleep(Duration::from_secs(10));
+        drop(held);
+    });
+    let mut config = ClientConfig::new(url);
+    config.cookie = Some("connect.sid=x".into());
+    let client = Client::new(config).unwrap();
+    let cancel = hedgesync_core::blocking::CancelHandle::new();
+    let remote = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        remote.cancel();
+    });
+    let started = Instant::now();
+    let err = client.open_with("note", cancel).err().unwrap();
+    assert_eq!(err.kind(), ErrorKind::Cancelled, "{err}");
+    assert!(started.elapsed() < Duration::from_millis(600), "took {:?}", started.elapsed());
+}
+
+#[test]
 fn wrong_socket_path_fails_cleanly() {
     // Nothing answers the upgrade on this path: a clean error, no hang.
     let server = server!({});

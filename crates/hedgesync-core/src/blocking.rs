@@ -73,10 +73,19 @@ impl Client {
 
     /// Open a realtime session and wait until the document has loaded.
     pub fn open(&self, note_id: &str) -> Result<LiveSession> {
+        self.open_with(note_id, CancelHandle::new())
+    }
+
+    /// [`Client::open`], cancellable through `cancel` while it connects.
+    /// The session keeps using the same handle.
+    pub fn open_with(&self, note_id: &str, cancel: CancelHandle) -> Result<LiveSession> {
         let cookie = match &self.config.cookie {
             Some(c) => c.clone(),
             None => self.anonymous_cookie()?,
         };
+        if cancel.is_cancelled() {
+            return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
+        }
         let mut config = SessionConfig::new(&self.config.server_url, note_id);
         config.signed_in = self.config.cookie.is_some();
         config.connect_timeout = self.config.connect_timeout;
@@ -91,7 +100,7 @@ impl Client {
             cookie,
             origin,
             connect_timeout: self.config.connect_timeout,
-            cancel: CancelHandle::default(),
+            cancel,
         };
         loop {
             match live.next_event(None)? {
@@ -120,6 +129,19 @@ impl Client {
 }
 
 /// Stops a [`LiveSession`] from another thread.
+///
+/// How soon the session notices, at worst:
+/// - connected or handshaking: at once (the socket is shut down under the
+///   blocked read);
+/// - waiting to reconnect: 100 ms;
+/// - inside a TCP connect: until it finishes or `connect_timeout` passes
+///   (std's connect can't be interrupted), then at once;
+/// - resolving the host name: until the system resolver returns;
+/// - fetching an anonymous session cookie (no cookie configured): until
+///   the request finishes or `http_timeout` passes.
+///
+/// [`LiveSession::next_event`] then returns [`Event::Stopped`] with
+/// [`ErrorKind::Cancelled`]; [`Client::open_with`] returns that error.
 #[derive(Clone, Default)]
 pub struct CancelHandle {
     cancelled: Arc<AtomicBool>,
@@ -127,6 +149,10 @@ pub struct CancelHandle {
 }
 
 impl CancelHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         if let Some(s) = self.socket.lock().unwrap().as_ref() {
@@ -149,7 +175,7 @@ pub struct LiveSession {
 }
 
 /// Upper bound on one blocking wait, so cancellation is noticed even
-/// without a socket to shut down.
+/// without a socket to shut down (see [`CancelHandle`]).
 const TICK: Duration = Duration::from_millis(100);
 
 impl LiveSession {
@@ -376,6 +402,9 @@ impl LiveSession {
                     ),
                     _ => status_error(status, "open the realtime connection"),
                 })
+            }
+            Err(HandshakeError::Failure(_)) if self.cancel.is_cancelled() => {
+                Err(Error::new(ErrorKind::Cancelled, "cancelled"))
             }
             Err(HandshakeError::Failure(e)) => {
                 Err(Error::new(ErrorKind::Transport, format!("websocket handshake failed: {e}")))
