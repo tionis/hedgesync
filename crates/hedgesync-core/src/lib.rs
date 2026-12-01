@@ -20,6 +20,6 @@ pub mod text;
 pub mod blocking;
 
 pub use error::{Error, ErrorKind, Result};
-pub use merge::Merge;
+pub use merge::{Granularity, Merge};
 pub use operation::TextOperation;
 pub use session::{Action, Event, Session, SessionConfig, Timestamp};
