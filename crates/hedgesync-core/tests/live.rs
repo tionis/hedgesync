@@ -91,9 +91,7 @@ fn remote_edits_arrive_with_the_text() {
     let mut b = client.open("note").unwrap();
     a.set_text("abcd").unwrap();
     a.flush(Duration::from_secs(5)).unwrap();
-    let event = wait_for(&mut b, |e| matches!(e, Event::Remote { .. }));
-    let Event::Remote { text, .. } = event else { unreachable!() };
-    assert_eq!(text, "abcd");
+    wait_for(&mut b, |e| matches!(e, Event::Remote { .. }));
     assert_eq!(b.text(), "abcd");
 }
 
@@ -152,6 +150,9 @@ fn dropped_edits_are_forbidden() {
     live.set_text("y").unwrap();
     let err = live.flush(Duration::from_secs(5)).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Forbidden, "{err}");
+    // Later calls report the same error, not a generic one.
+    assert_eq!(live.next_event(None).unwrap_err(), err);
+    assert_eq!(live.set_text("z").unwrap_err(), err);
 }
 
 #[test]

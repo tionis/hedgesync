@@ -37,7 +37,8 @@ test('edits reach the server and other clients', async () => {
   const remote = b.waitFor(e => e.type === 'remote');
   a.setText('hello brave world');
   await a.flush();
-  assert.equal((await remote).text, 'hello brave world');
+  await remote;
+  assert.equal(b.text, 'hello brave world');
   assert.equal(await download(url, 'note'), 'hello brave world');
   a.stop(); b.stop();
 });
@@ -63,7 +64,8 @@ test('surrogate pairs survive the round trip', async () => {
   const remote = b.waitFor(e => e.type === 'remote');
   a.setText('a😀😁b');
   await a.flush();
-  assert.equal((await remote).text, 'a😀😁b');
+  await remote;
+  assert.equal(b.text, 'a😀😁b');
   a.stop(); b.stop();
 });
 

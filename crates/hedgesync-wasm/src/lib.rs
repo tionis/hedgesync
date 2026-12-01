@@ -85,8 +85,8 @@ impl WasmSession {
         self.inner.poll_event().map(|e| {
             match e {
                 Event::Ready { revision } => json!({ "type": "ready", "revision": revision }),
-                Event::Remote { client_id, operation, text } => {
-                    json!({ "type": "remote", "clientId": client_id, "operation": operation.to_json(), "text": text })
+                Event::Remote { client_id, operation } => {
+                    json!({ "type": "remote", "clientId": client_id, "operation": operation.to_json() })
                 }
                 Event::Resynced(r) => json!({ "type": "resynced", "outcome": match r {
                     Resync::Reset => "reset",

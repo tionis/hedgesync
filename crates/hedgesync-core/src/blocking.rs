@@ -219,8 +219,9 @@ impl LiveSession {
         Ok(())
     }
 
-    /// The next event, or `None` when `deadline` passes first. After
-    /// [`Event::Stopped`], returns the stop error.
+    /// The next event, or `None` when `deadline` passes first. Once the
+    /// session has stopped and its events are drained, returns the error that
+    /// stopped it (`Cancelled` only after [`CancelHandle::cancel`]).
     pub fn next_event(&mut self, deadline: Option<Instant>) -> Result<Option<Event>> {
         loop {
             if self.cancel.is_cancelled() && !self.session.is_stopped() {
@@ -230,8 +231,8 @@ impl LiveSession {
             if let Some(event) = self.session.poll_event() {
                 return Ok(Some(event));
             }
-            if self.session.is_stopped() {
-                return Err(Error::new(ErrorKind::Cancelled, "the session has stopped"));
+            if let Some(e) = self.session.stop_error() {
+                return Err(e.clone());
             }
             let now_instant = Instant::now();
             if deadline.is_some_and(|d| d <= now_instant) {

@@ -140,8 +140,9 @@ pub enum Resync {
 pub enum Event {
     /// The document loaded; the session takes edits. [`Session::text`] is current.
     Ready { revision: u64 },
-    /// Someone else edited. `text` is the document after the edit.
-    Remote { client_id: Option<String>, operation: TextOperation, text: String },
+    /// Someone else edited; `operation` applies to the text before it.
+    /// [`Session::text`] is the text after.
+    Remote { client_id: Option<String>, operation: TextOperation },
     /// Reconnected and caught up.
     Resynced(Resync),
     /// Every local edit has been acknowledged.
@@ -188,6 +189,7 @@ pub struct Session {
     revision: u64,
     ot: Ot,
     info: NoteInfo,
+    stop_error: Option<Error>,
     actions: VecDeque<Action>,
     events: VecDeque<Event>,
 }
@@ -211,6 +213,7 @@ impl Session {
             revision: 0,
             ot: Ot::Synced,
             info: NoteInfo::default(),
+            stop_error: None,
             actions: VecDeque::new(),
             events: VecDeque::new(),
         };
@@ -262,6 +265,12 @@ impl Session {
 
     pub fn is_stopped(&self) -> bool {
         self.conn == Conn::Stopped
+    }
+
+    /// The error that stopped the session (kind `Cancelled` only when the
+    /// caller stopped it).
+    pub fn stop_error(&self) -> Option<&Error> {
+        self.stop_error.as_ref()
     }
 
     /// Every local edit acknowledged by the server.
@@ -417,8 +426,8 @@ impl Session {
     // ---- Internals ----
 
     fn check_editable(&self) -> Result<()> {
-        if self.conn == Conn::Stopped {
-            return Err(Error::new(ErrorKind::Cancelled, "the session has stopped"));
+        if let Some(e) = &self.stop_error {
+            return Err(e.clone());
         }
         if !self.ever_loaded {
             return Err(Error::new(ErrorKind::Protocol, "the document has not loaded yet"));
@@ -578,7 +587,7 @@ impl Session {
             return;
         }
         self.text = text;
-        self.events.push_back(Event::Remote { client_id, operation, text: self.text.clone() });
+        self.events.push_back(Event::Remote { client_id, operation });
     }
 
     fn server_ack(&mut self, revision: u64) -> Result<(), OtError> {
@@ -693,6 +702,7 @@ impl Session {
         self.ping_deadline = None;
         self.refresh_deadline = None;
         self.ack_deadline = None;
+        self.stop_error = Some(error.clone());
         self.events.push_back(Event::Stopped(error));
     }
 }
