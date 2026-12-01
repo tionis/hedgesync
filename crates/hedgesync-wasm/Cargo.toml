@@ -1,0 +1,17 @@
+[package]
+name = "hedgesync-wasm"
+version = "0.1.0"
+description = "hedgesync-core for JavaScript: the sans-IO session and merge, with the transport left to the host"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hedgesync-core = { path = "../hedgesync-core", default-features = false }
+serde_json = { workspace = true }
+wasm-bindgen = "0.2.114"

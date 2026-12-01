@@ -1,0 +1,75 @@
+// The WASM session in Node against the TypeScript stand-in server.
+// Run: node --test crates/hedgesync-wasm/js/ (after building pkg/).
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { LiveSession, anonymousCookie } from './host.mjs';
+
+const root = fileURLToPath(new URL('../../..', import.meta.url));
+const require = createRequire(root + 'package.json');
+const WebSocket = require('ws');
+const wasm = createRequire(import.meta.url)('../pkg/hedgesync_wasm.js');
+
+const servers = [];
+after(() => { for (const s of servers) s.stdin.end(); });
+
+async function startServer(notes) {
+  const child = spawn('bun', ['test/e2e/serve.ts', JSON.stringify(notes)], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
+  servers.push(child);
+  const url = await new Promise((resolve) => child.stdout.once('data', d => resolve(String(d).trim())));
+  return url;
+}
+
+async function open(serverUrl, noteId, extra = {}) {
+  const cookie = extra.cookie ?? await anonymousCookie(serverUrl);
+  return LiveSession.open(wasm, { serverUrl, noteId, cookie, WebSocket, ackTimeoutMs: 800, ...extra });
+}
+
+const download = (url, id) => fetch(`${url}/${id}/download`).then(r => r.text());
+
+test('edits reach the server and other clients', async () => {
+  const url = await startServer({ note: 'hello world' });
+  const a = await open(url, 'note');
+  const b = await open(url, 'note');
+  assert.equal(a.text, 'hello world');
+  const remote = b.waitFor(e => e.type === 'remote');
+  a.setText('hello brave world');
+  await a.flush();
+  assert.equal((await remote).text, 'hello brave world');
+  assert.equal(await download(url, 'note'), 'hello brave world');
+  a.stop(); b.stop();
+});
+
+test('merge keeps concurrent edits', async () => {
+  const url = await startServer({ note: 'one\ntwo\nthree\n' });
+  const other = await open(url, 'note');
+  other.setText('one\ntwo\nthree\nfour\n');
+  await other.flush();
+  const route = await open(url, 'note');
+  const merged = route.merge('one\ntwo\nthree\n', 'one\nTWO\nthree\n');
+  assert.deepEqual(merged, { text: 'one\nTWO\nthree\nfour\n', mergedOthers: true });
+  await route.flush();
+  assert.equal(await download(url, 'note'), 'one\nTWO\nthree\nfour\n');
+  assert.equal(route.replaceIfUnchanged('one\ntwo\nthree\n', 'x'), false);
+  other.stop(); route.stop();
+});
+
+test('surrogate pairs survive the round trip', async () => {
+  const url = await startServer({ note: 'a😀b' });
+  const a = await open(url, 'note');
+  const b = await open(url, 'note');
+  const remote = b.waitFor(e => e.type === 'remote');
+  a.setText('a😀😁b');
+  await a.flush();
+  assert.equal((await remote).text, 'a😀😁b');
+  a.stop(); b.stop();
+});
+
+test('silently dropped edits are reported as forbidden', async () => {
+  const url = await startServer({ note: { document: 'x', permission: 'locked' } });
+  const live = await open(url, 'note', { cookie: 'connect.sid=good', signedIn: true });
+  live.setText('y');
+  await assert.rejects(live.flush(), (e) => e.kind === 'forbidden');
+});
