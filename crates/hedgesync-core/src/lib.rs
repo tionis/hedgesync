@@ -11,6 +11,7 @@
 pub mod diff;
 pub mod error;
 pub mod merge;
+pub mod note_ref;
 pub mod operation;
 pub mod session;
 pub mod socketio;

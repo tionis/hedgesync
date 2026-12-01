@@ -10,13 +10,13 @@ repository.workspace = true
 [features]
 default = ["blocking"]
 # Blocking HTTP + websocket client on reqwest and tungstenite. Off for WASM.
-blocking = ["dep:reqwest", "dep:tungstenite", "dep:url", "dep:rustls", "dep:webpki-roots"]
+blocking = ["dep:reqwest", "dep:tungstenite", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true, optional = true }
+url = { workspace = true }
 reqwest = { workspace = true, optional = true }
 tungstenite = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
