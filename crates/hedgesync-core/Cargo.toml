@@ -1,0 +1,22 @@
+[package]
+name = "hedgesync-core"
+version = "0.1.0"
+description = "HedgeDoc 1 protocol core: OT, conditional writes, and a sans-IO realtime session, with an optional blocking client"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["blocking"]
+# Blocking HTTP + websocket client on reqwest and tungstenite. Off for WASM.
+blocking = ["dep:reqwest", "dep:tungstenite", "dep:url"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+tungstenite = { workspace = true, optional = true }

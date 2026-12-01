@@ -1,0 +1,25 @@
+//! The HedgeDoc 1 protocol core of hedgesync.
+//!
+//! - [`operation`]: ot.js text operations (UTF-16 offsets on the wire,
+//!   Rust strings at the API).
+//! - [`diff`], [`merge`]: minimal edits and conditional writes as pure functions.
+//! - [`session`]: the realtime session as a sans-IO state machine; no
+//!   network, clock or runtime inside.
+//! - [`blocking`] (feature `blocking`): a blocking client on reqwest and
+//!   tungstenite that drives the session.
+
+pub mod diff;
+pub mod error;
+pub mod merge;
+pub mod operation;
+pub mod session;
+pub mod socketio;
+pub mod text;
+
+#[cfg(feature = "blocking")]
+pub mod blocking;
+
+pub use error::{Error, ErrorKind, Result};
+pub use merge::Merge;
+pub use operation::TextOperation;
+pub use session::{Action, Event, Session, SessionConfig, Timestamp};

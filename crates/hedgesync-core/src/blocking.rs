@@ -1,0 +1,423 @@
+//! A blocking client: HTTP on reqwest, the realtime session on tungstenite.
+//! No async runtime. A [`LiveSession`] runs on the caller's thread; a
+//! [`CancelHandle`] stops it promptly from another.
+
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{HandshakeError, Message, WebSocket};
+
+use crate::error::{Error, ErrorKind, Result};
+use crate::merge::Merge;
+use crate::session::{Action, Backoff, Event, NoteInfo, Session, SessionConfig, Timestamp};
+use crate::TextOperation;
+
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    pub server_url: String,
+    /// The `Cookie` header value of a signed-in session, if any. Without one
+    /// the client asks the server for an anonymous session.
+    pub cookie: Option<String>,
+    pub http_timeout: Duration,
+    pub connect_timeout: Duration,
+    pub ack_timeout: Duration,
+    pub reconnect: Option<Backoff>,
+    pub max_note_len: Option<usize>,
+}
+
+impl ClientConfig {
+    pub fn new(server_url: impl Into<String>) -> Self {
+        Self {
+            server_url: server_url.into().trim_end_matches('/').to_owned(),
+            cookie: None,
+            http_timeout: Duration::from_secs(30),
+            connect_timeout: Duration::from_secs(15),
+            ack_timeout: Duration::from_secs(10),
+            reconnect: Some(Backoff::default()),
+            max_note_len: None,
+        }
+    }
+}
+
+pub struct Client {
+    http: reqwest::blocking::Client,
+    config: ClientConfig,
+}
+
+impl Client {
+    pub fn new(config: ClientConfig) -> Result<Self> {
+        let http = reqwest::blocking::Client::builder()
+            .timeout(config.http_timeout)
+            .connect_timeout(config.connect_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| Error::new(ErrorKind::Transport, format!("could not set up HTTP: {e}")))?;
+        Ok(Self { http, config })
+    }
+
+    /// A note's current text, over HTTP.
+    pub fn download(&self, note_id: &str) -> Result<String> {
+        let url = format!("{}/{}/download", self.config.server_url, encode_path(note_id));
+        let mut req = self.http.get(url);
+        if let Some(cookie) = &self.config.cookie {
+            req = req.header(reqwest::header::COOKIE, cookie);
+        }
+        let resp = req.send().map_err(http_error)?;
+        check_status(resp.status().as_u16(), "download the note")?;
+        resp.text().map_err(http_error)
+    }
+
+    /// Open a realtime session and wait until the document has loaded.
+    pub fn open(&self, note_id: &str) -> Result<LiveSession> {
+        let cookie = match &self.config.cookie {
+            Some(c) => c.clone(),
+            None => self.anonymous_cookie()?,
+        };
+        let mut config = SessionConfig::new(&self.config.server_url, note_id);
+        config.signed_in = self.config.cookie.is_some();
+        config.connect_timeout = self.config.connect_timeout;
+        config.ack_timeout = self.config.ack_timeout;
+        config.reconnect = self.config.reconnect.clone();
+        config.max_note_len = self.config.max_note_len;
+        let origin = Instant::now();
+        let session = Session::new(config, Timestamp::from_millis(0));
+        let mut live = LiveSession {
+            session,
+            ws: None,
+            cookie,
+            origin,
+            connect_timeout: self.config.connect_timeout,
+            cancel: CancelHandle::default(),
+        };
+        loop {
+            match live.next_event(None)? {
+                Some(Event::Ready { .. }) => return Ok(live),
+                Some(Event::Stopped(e)) => return Err(e),
+                _ => {}
+            }
+        }
+    }
+
+    fn anonymous_cookie(&self) -> Result<String> {
+        let resp = self.http.get(format!("{}/config", self.config.server_url)).send().map_err(http_error)?;
+        let cookies: Vec<String> = resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next())
+            .map(|v| v.trim().to_owned())
+            .collect();
+        if cookies.is_empty() {
+            return Err(Error::new(ErrorKind::Protocol, "the server did not hand out a session"));
+        }
+        Ok(cookies.join("; "))
+    }
+}
+
+/// Stops a [`LiveSession`] from another thread.
+#[derive(Clone, Default)]
+pub struct CancelHandle {
+    cancelled: Arc<AtomicBool>,
+    socket: Arc<Mutex<Option<TcpStream>>>,
+}
+
+impl CancelHandle {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(s) = self.socket.lock().unwrap().as_ref() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+pub struct LiveSession {
+    session: Session,
+    ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
+    cookie: String,
+    origin: Instant,
+    connect_timeout: Duration,
+    cancel: CancelHandle,
+}
+
+/// Upper bound on one blocking wait, so cancellation is noticed even
+/// without a socket to shut down.
+const TICK: Duration = Duration::from_millis(100);
+
+impl LiveSession {
+    pub fn text(&self) -> &str {
+        self.session.text()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.session.revision()
+    }
+
+    pub fn note_info(&self) -> &NoteInfo {
+        self.session.note_info()
+    }
+
+    pub fn is_synchronized(&self) -> bool {
+        self.session.is_synchronized()
+    }
+
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.cancel.clone()
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(self.origin.elapsed().as_millis() as u64)
+    }
+
+    pub fn submit(&mut self, operation: TextOperation) -> Result<()> {
+        let now = self.now();
+        self.session.submit(operation, now)?;
+        self.perform_actions()
+    }
+
+    pub fn set_text(&mut self, text: &str) -> Result<()> {
+        let now = self.now();
+        self.session.set_text(text, now)?;
+        self.perform_actions()
+    }
+
+    pub fn merge(&mut self, base: &str, local: &str) -> Result<Merge> {
+        let now = self.now();
+        let m = self.session.merge(base, local, now)?;
+        self.perform_actions()?;
+        Ok(m)
+    }
+
+    pub fn replace_if_unchanged(&mut self, base: &str, local: &str) -> Result<bool> {
+        let now = self.now();
+        let written = self.session.replace_if_unchanged(base, local, now)?;
+        self.perform_actions()?;
+        Ok(written)
+    }
+
+    /// Wait until the server acknowledged every local edit. Events that
+    /// arrive meanwhile are applied to the session (read the text after).
+    pub fn flush(&mut self, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        while !self.session.is_synchronized() {
+            match self.next_event(Some(deadline))? {
+                None => {
+                    return Err(Error::new(ErrorKind::Timeout, "edits not acknowledged in time"));
+                }
+                Some(Event::Stopped(e)) => return Err(e),
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The next event, or `None` when `deadline` passes first. After
+    /// [`Event::Stopped`], returns the stop error.
+    pub fn next_event(&mut self, deadline: Option<Instant>) -> Result<Option<Event>> {
+        loop {
+            if self.cancel.is_cancelled() && !self.session.is_stopped() {
+                self.session.stop_by_caller();
+            }
+            self.perform_actions()?;
+            if let Some(event) = self.session.poll_event() {
+                return Ok(Some(event));
+            }
+            if self.session.is_stopped() {
+                return Err(Error::new(ErrorKind::Cancelled, "the session has stopped"));
+            }
+            let now_instant = Instant::now();
+            if deadline.is_some_and(|d| d <= now_instant) {
+                return Ok(None);
+            }
+            let mut wait = TICK;
+            if let Some(d) = self.session.next_deadline() {
+                wait = wait.min(self.now().until(d));
+            }
+            if let Some(d) = deadline {
+                wait = wait.min(d - now_instant);
+            }
+            let wait = wait.max(Duration::from_millis(1));
+            self.wait_for_frame(wait);
+            let now = self.now();
+            if self.session.next_deadline().is_some_and(|d| d <= now) {
+                self.session.handle_timeout(now);
+            }
+        }
+    }
+
+    fn wait_for_frame(&mut self, wait: Duration) {
+        let Some(ws) = self.ws.as_mut() else {
+            std::thread::sleep(wait);
+            return;
+        };
+        if let Some(s) = self.cancel.socket.lock().unwrap().as_ref() {
+            let _ = s.set_read_timeout(Some(wait));
+        }
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                let now = self.now();
+                self.session.handle_frame(text.as_str(), now);
+            }
+            Ok(Message::Close(_)) => self.lost(Error::new(ErrorKind::Transport, "the server closed the connection")),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) => {
+                let kind = if self.cancel.is_cancelled() { ErrorKind::Cancelled } else { ErrorKind::Transport };
+                self.lost(Error::new(kind, format!("connection lost: {e}")));
+            }
+        }
+    }
+
+    fn lost(&mut self, error: Error) {
+        self.drop_socket();
+        let now = self.now();
+        self.session.handle_close(error, now);
+    }
+
+    fn drop_socket(&mut self) {
+        if let Some(mut ws) = self.ws.take() {
+            let _ = ws.close(None);
+            let _ = ws.flush();
+        }
+        *self.cancel.socket.lock().unwrap() = None;
+    }
+
+    fn perform_actions(&mut self) -> Result<()> {
+        while let Some(action) = self.session.poll_action() {
+            match action {
+                Action::Connect => match self.connect() {
+                    Ok(()) => {
+                        let now = self.now();
+                        self.session.handle_open(now);
+                    }
+                    Err(e) => {
+                        let now = self.now();
+                        self.session.handle_close(e, now);
+                    }
+                },
+                Action::Send(frame) => {
+                    let sent = match self.ws.as_mut() {
+                        Some(ws) => ws.send(Message::text(frame)),
+                        None => continue,
+                    };
+                    if let Err(e) = sent {
+                        self.lost(Error::new(ErrorKind::Transport, format!("send failed: {e}")));
+                    }
+                }
+                Action::Close => self.drop_socket(),
+            }
+        }
+        Ok(())
+    }
+
+    fn connect(&mut self) -> Result<()> {
+        self.drop_socket();
+        let url = self.session.socket_url();
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|e| Error::new(ErrorKind::Transport, format!("bad socket URL: {e}")))?;
+        let cookie = self
+            .cookie
+            .parse()
+            .map_err(|_| Error::new(ErrorKind::Unauthorized, "the session cookie is not a valid header value"))?;
+        request.headers_mut().insert("cookie", cookie);
+        let uri = request.uri().clone();
+        let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+        let addrs = (host, port)
+            .to_socket_addrs()
+            .map_err(|e| Error::new(ErrorKind::Transport, format!("could not resolve {host}: {e}")))?;
+        let mut last = None;
+        let mut stream = None;
+        for addr in addrs {
+            match TcpStream::connect_timeout(&addr, self.connect_timeout) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        let stream = stream.ok_or_else(|| {
+            Error::new(
+                ErrorKind::Transport,
+                format!("could not connect to {host}:{port}: {}", last.map(|e| e.to_string()).unwrap_or_default()),
+            )
+        })?;
+        stream.set_read_timeout(Some(self.connect_timeout)).ok();
+        stream.set_write_timeout(Some(self.connect_timeout)).ok();
+        let control = stream.try_clone().map_err(|e| Error::new(ErrorKind::Transport, e.to_string()))?;
+        *self.cancel.socket.lock().unwrap() = Some(control);
+        if self.cancel.is_cancelled() {
+            return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
+        }
+        match tungstenite::client_tls_with_config(request, stream, None, None) {
+            Ok((ws, _)) => {
+                self.ws = Some(ws);
+                Ok(())
+            }
+            Err(HandshakeError::Failure(tungstenite::Error::Http(resp))) => {
+                let status = resp.status().as_u16();
+                Err(match status {
+                    400 => Error::new(
+                        ErrorKind::IncompatibleServer,
+                        "the server refused the Socket.IO 4 handshake; HedgeDoc 1.10.4 or newer is required",
+                    ),
+                    _ => status_error(status, "open the realtime connection"),
+                })
+            }
+            Err(HandshakeError::Failure(e)) => {
+                Err(Error::new(ErrorKind::Transport, format!("websocket handshake failed: {e}")))
+            }
+            Err(HandshakeError::Interrupted(_)) => {
+                Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out"))
+            }
+        }
+    }
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.drop_socket();
+    }
+}
+
+fn http_error(e: reqwest::Error) -> Error {
+    let kind = if e.is_timeout() { ErrorKind::Timeout } else { ErrorKind::Transport };
+    // reqwest errors carry the URL, never headers, so no cookie leaks here.
+    Error::new(kind, e.to_string())
+}
+
+fn check_status(status: u16, what: &str) -> Result<()> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(status_error(status, what))
+    }
+}
+
+fn status_error(status: u16, what: &str) -> Error {
+    let kind = match status {
+        401 => ErrorKind::Unauthorized,
+        403 => ErrorKind::Forbidden,
+        404 => ErrorKind::NotFound,
+        429 => ErrorKind::RateLimited,
+        500..=599 => ErrorKind::Unavailable,
+        _ => ErrorKind::Protocol,
+    };
+    Error::new(kind, format!("could not {what}: HTTP {status}"))
+}
+
+fn encode_path(segment: &str) -> String {
+    url::form_urlencoded::byte_serialize(segment.as_bytes()).collect::<String>().replace('+', "%20")
+}
