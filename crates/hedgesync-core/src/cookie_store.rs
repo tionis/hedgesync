@@ -131,8 +131,12 @@ impl CookieStore {
         })?;
         if file.version != 1 {
             return Err(Error::new(
-                ErrorKind::IncompatibleServer,
-                format!("the cookie store {} has version {}; this version reads 1", self.path.display(), file.version),
+                ErrorKind::Protocol,
+                format!(
+                    "the cookie store {} has format version {}, but this program reads version 1; update it, or log in again with a matching hedgesync",
+                    self.path.display(),
+                    file.version
+                ),
             ));
         }
         Ok(file)
@@ -270,6 +274,17 @@ mod tests {
         }
         assert!(store.remove("https://md.example.org/pad").unwrap());
         assert!(!store.remove("https://md.example.org/pad").unwrap());
+    }
+
+    #[test]
+    fn unknown_versions_are_refused_without_blaming_the_server() {
+        let store = temp_store("version");
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::fs::write(store.path(), r#"{ "version": 2, "servers": {} }"#).unwrap();
+        let err = store.get("https://md.example.org").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Protocol);
+        assert!(err.to_string().contains("version 2"));
+        assert!(err.to_string().contains("cookies.json"));
     }
 
     #[test]
