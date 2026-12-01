@@ -1,9 +1,15 @@
 //! hedgesync-core for JavaScript hosts (the Obsidian plugin). The host owns
-//! the websocket, HTTP and timers; this owns the protocol, OT and merging.
-//! Structured values cross the boundary as JSON strings (see `js/session.mjs`).
+//! the websocket, HTTP and timers; this owns the protocol, OT, merging and
+//! the HTTP API's requests and answers. Structured values cross the boundary
+//! as JSON strings (see `js/host.mjs`); errors are thrown as `Error`s whose
+//! message is `{"kind","message"}`. Text offsets are UTF-16 code units,
+//! JavaScript's string indices, as in ot.js operations.
 
-use hedgesync_core::session::Resync;
-use hedgesync_core::{Action, Error, ErrorKind, Event, Session, SessionConfig, Timestamp};
+use std::time::Duration;
+
+use hedgesync_core::api::{Api, CreateNote, HttpResponse, PublicView};
+use hedgesync_core::session::{Backoff, Resync};
+use hedgesync_core::{Action, Error, ErrorKind, Event, Session, SessionConfig, TextOperation, Timestamp};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
@@ -54,12 +60,27 @@ pub struct WasmSession {
 
 #[wasm_bindgen]
 impl WasmSession {
+    /// `options`: `{"serverUrl","noteId","signedIn"?,"ackTimeoutMs"?,
+    /// "connectTimeoutMs"?,"reconnect"?: bool (default true),"maxNoteLen"?}`.
     #[wasm_bindgen(constructor)]
-    pub fn new(server_url: String, note_id: String, signed_in: bool, ack_timeout_ms: f64, now: f64) -> WasmSession {
-        let mut config = SessionConfig::new(server_url, note_id);
-        config.signed_in = signed_in;
-        config.ack_timeout = std::time::Duration::from_millis(ack_timeout_ms as u64);
-        WasmSession { inner: Session::new(config, ts(now)) }
+    pub fn new(options: &str, now: f64) -> Result<WasmSession, JsError> {
+        let o: Value = serde_json::from_str(options).map_err(|e| JsError::new(&format!("bad options: {e}")))?;
+        let s = |k: &str| o[k].as_str().map(str::to_owned);
+        let ms = |k: &str| o[k].as_f64().map(|v| Duration::from_millis(v.max(0.0) as u64));
+        let mut config = SessionConfig::new(
+            s("serverUrl").ok_or_else(|| JsError::new("serverUrl is missing"))?,
+            s("noteId").ok_or_else(|| JsError::new("noteId is missing"))?,
+        );
+        config.signed_in = o["signedIn"].as_bool().unwrap_or(false);
+        if let Some(d) = ms("ackTimeoutMs") {
+            config.ack_timeout = d;
+        }
+        if let Some(d) = ms("connectTimeoutMs") {
+            config.connect_timeout = d;
+        }
+        config.reconnect = o["reconnect"].as_bool().unwrap_or(true).then(Backoff::default);
+        config.max_note_len = o["maxNoteLen"].as_u64().map(|n| n as usize);
+        Ok(WasmSession { inner: Session::new(config, ts(now)) })
     }
 
     #[wasm_bindgen(js_name = socketUrl)]
@@ -98,6 +119,7 @@ impl WasmSession {
                 Event::Synchronized => json!({ "type": "synchronized" }),
                 Event::NoteInfo(i) => json!({
                     "type": "noteInfo", "title": i.title, "permission": i.permission, "owner": i.owner,
+                    "lastChangeUser": i.last_change_user, "updateTime": i.update_time,
                 }),
                 Event::Disconnected { error, retry_at } => {
                     json!({ "type": "disconnected", "error": error_json(&error), "retryAt": retry_at.as_millis() })
@@ -150,6 +172,51 @@ impl WasmSession {
     #[wasm_bindgen(js_name = isSynchronized)]
     pub fn is_synchronized(&self) -> bool {
         self.inner.is_synchronized()
+    }
+
+    /// The document has loaded and the session hasn't stopped.
+    #[wasm_bindgen(js_name = isReady)]
+    pub fn is_ready(&self) -> bool {
+        self.inner.is_ready()
+    }
+
+    #[wasm_bindgen(js_name = isStopped)]
+    pub fn is_stopped(&self) -> bool {
+        self.inner.is_stopped()
+    }
+
+    /// Whether the note's permission lets this session edit.
+    #[wasm_bindgen(js_name = canEdit)]
+    pub fn can_edit(&self) -> bool {
+        self.inner.can_edit()
+    }
+
+    /// `{"title","permission","owner","lastChangeUser","updateTime"}`
+    #[wasm_bindgen(js_name = noteInfo)]
+    pub fn note_info(&self) -> String {
+        let i = self.inner.note_info();
+        json!({ "title": i.title, "permission": i.permission, "owner": i.owner,
+            "lastChangeUser": i.last_change_user, "updateTime": i.update_time })
+        .to_string()
+    }
+
+    /// Apply a local edit (an ot.js operation as JSON) and send it.
+    pub fn submit(&mut self, operation: &str, now: f64) -> Result<(), JsError> {
+        let op = parse_operation(operation)?;
+        self.inner.submit(op, ts(now)).map_err(js_error)
+    }
+
+    /// Ask to change the note's permission (owner only). HedgeDoc doesn't
+    /// answer refusals: wait for a `noteInfo` event with the new permission.
+    #[wasm_bindgen(js_name = setPermission)]
+    pub fn set_permission(&mut self, permission: &str) -> Result<(), JsError> {
+        self.inner.set_permission(permission).map_err(js_error)
+    }
+
+    /// Ask to delete the note (owner only); a `deleted` event confirms.
+    #[wasm_bindgen(js_name = deleteNote)]
+    pub fn delete_note(&mut self) -> Result<(), JsError> {
+        self.inner.delete_note().map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = setText)]
@@ -209,4 +276,144 @@ pub fn merge(base: &str, local: &str, current: &str) -> Result<String, JsError> 
 /// Conflict ranges as `[start, end]` in UTF-16 units of the base, JavaScript's string offsets.
 fn conflicts(m: &hedgesync_core::Merge) -> Value {
     Value::Array(m.conflict_ranges_utf16().into_iter().map(|r| json!([r.start, r.end])).collect())
+}
+
+fn parse_operation(json: &str) -> Result<TextOperation, JsError> {
+    let v: Value = serde_json::from_str(json).map_err(|e| JsError::new(&format!("bad operation: {e}")))?;
+    TextOperation::from_json(&v).map_err(|e| js_error(e.into()))
+}
+
+fn operations_error(e: hedgesync_core::operation::OtError) -> JsError {
+    js_error(e.into())
+}
+
+/// The smallest operation turning `a` into `b` (lines first, then
+/// characters), as ot.js JSON.
+#[wasm_bindgen]
+pub fn diff(a: &str, b: &str) -> String {
+    hedgesync_core::diff::diff(a, b).to_json().to_string()
+}
+
+/// `[a', b']` such that `apply(apply(s, a), b') == apply(apply(s, b), a')`;
+/// on equal positions `a`'s inserts go first.
+#[wasm_bindgen]
+pub fn transform(a: &str, b: &str) -> Result<String, JsError> {
+    let (a2, b2) = TextOperation::transform(&parse_operation(a)?, &parse_operation(b)?).map_err(operations_error)?;
+    Ok(json!([a2.to_json(), b2.to_json()]).to_string())
+}
+
+/// `a` then `b` as one operation.
+#[wasm_bindgen]
+pub fn compose(a: &str, b: &str) -> Result<String, JsError> {
+    Ok(parse_operation(a)?.compose(&parse_operation(b)?).map_err(operations_error)?.to_json().to_string())
+}
+
+/// The text after applying `operation`.
+#[wasm_bindgen]
+pub fn apply(operation: &str, text: &str) -> Result<String, JsError> {
+    parse_operation(operation)?.apply(text).map_err(operations_error)
+}
+
+/// An HTTP API call, described as JSON: `{"serverUrl","cookie"?,
+/// "maxNoteLen"?,"call",...}` with `call` one of `anonymousSession`,
+/// `download` / `info` / `revisions` / `publishedName` (`noteId`),
+/// `publicUrl` (`noteId`, `view`: `published`|`slides`), `revision`
+/// (`noteId`, `time`), `create` (`text`, `alias`?), `profile`, `history`,
+/// `setHistoryPinned` (`noteId`, `pinned`), `export`.
+struct CallSpec(Value);
+
+impl CallSpec {
+    fn parse(json: &str) -> Result<Self, JsError> {
+        serde_json::from_str(json).map(CallSpec).map_err(|e| JsError::new(&format!("bad call: {e}")))
+    }
+
+    fn str(&self, k: &str) -> Result<&str, JsError> {
+        self.0[k].as_str().ok_or_else(|| JsError::new(&format!("the call needs {k}")))
+    }
+
+    fn api(&self) -> Result<Api, JsError> {
+        let mut api = Api::new(self.str("serverUrl")?, self.0["cookie"].as_str().map(str::to_owned));
+        api.max_note_len = self.0["maxNoteLen"].as_u64().map(|n| n as usize);
+        Ok(api)
+    }
+
+    /// Build the call and, given an answer, finish it into a JSON result.
+    fn run(&self, response: Option<&HttpResponse>) -> Result<Value, JsError> {
+        let api = self.api()?;
+        macro_rules! go {
+            ($call:expr, $out:expr) => {{
+                let call = $call;
+                match response {
+                    None => Ok(request_json(call.request())),
+                    Some(r) => call.finish(r).map($out).map_err(js_error),
+                }
+            }};
+        }
+        match self.str("call")? {
+            "anonymousSession" => go!(api.anonymous_session(), Value::from),
+            "download" => go!(api.download(self.str("noteId")?), Value::from),
+            "info" => go!(api.info(self.str("noteId")?), |i| json!({
+                "title": i.title, "description": i.description, "viewCount": i.view_count,
+                "createTime": i.create_time, "updateTime": i.update_time,
+            })),
+            "publishedName" => go!(api.published_name(self.str("noteId")?), Value::from),
+            "publicUrl" => {
+                let view = match self.0["view"].as_str() {
+                    Some("slides") => PublicView::Slides,
+                    _ => PublicView::Published,
+                };
+                go!(api.public_url(self.str("noteId")?, view), Value::from)
+            }
+            "revisions" => go!(api.revisions(self.str("noteId")?), |rs| {
+                Value::Array(rs.iter().map(|r| json!({ "time": r.time, "length": r.length })).collect())
+            }),
+            "revision" => {
+                let time = self.0["time"].as_i64().ok_or_else(|| JsError::new("the call needs time"))?;
+                go!(api.revision(self.str("noteId")?, time), Value::from)
+            }
+            "create" => {
+                let note = CreateNote { text: self.str("text")?, alias: self.0["alias"].as_str(), permission: None };
+                go!(api.create(&note), |n| json!({ "serverUrl": n.server_url, "noteId": n.note_id, "url": n.url() }))
+            }
+            "profile" => go!(api.profile(), |p| json!({ "id": p.id, "name": p.name, "photo": p.photo })),
+            "history" => go!(api.history(), |h| {
+                Value::Array(
+                    h.iter()
+                        .map(|e| json!({ "id": e.id, "title": e.title, "time": e.time, "tags": e.tags, "pinned": e.pinned }))
+                        .collect(),
+                )
+            }),
+            "setHistoryPinned" => {
+                let pinned = self.0["pinned"].as_bool().ok_or_else(|| JsError::new("the call needs pinned"))?;
+                go!(api.set_history_pinned(self.str("noteId")?, pinned), |()| Value::Null)
+            }
+            "export" => go!(api.export(), Value::from),
+            other => Err(JsError::new(&format!("unknown call {other}"))),
+        }
+    }
+}
+
+fn request_json(r: &hedgesync_core::api::HttpRequest) -> Value {
+    json!({
+        "method": r.method, "url": r.url,
+        "headers": r.headers.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect::<serde_json::Map<_, _>>(),
+        "body": r.body.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()),
+    })
+}
+
+/// The request for an API call: `{"method","url","headers":{...},"body"?}`.
+/// Send it without following redirects.
+#[wasm_bindgen(js_name = apiRequest)]
+pub fn api_request(call: &str) -> Result<String, JsError> {
+    Ok(CallSpec::parse(call)?.run(None)?.to_string())
+}
+
+/// The call's result (JSON) from the server's answer: `status`, `headers`
+/// as `[[name, value], ...]` (one pair per `Set-Cookie`), and the body.
+#[wasm_bindgen(js_name = apiResult)]
+pub fn api_result(call: &str, status: u16, headers: &str, body: &[u8]) -> Result<String, JsError> {
+    let headers: Vec<(String, String)> =
+        serde_json::from_str(headers).map_err(|e| JsError::new(&format!("bad headers: {e}")))?;
+    let response = HttpResponse { status, headers, body: body.to_vec() };
+    Ok(CallSpec::parse(call)?.run(Some(&response))?.to_string())
 }

@@ -14,8 +14,10 @@ export class LiveSession {
   constructor(wasm, options) {
     this.wasm = wasm;
     this.options = options;
-    this.session = new wasm.WasmSession(options.serverUrl, options.noteId, !!options.signedIn,
-      options.ackTimeoutMs ?? 10000, now());
+    this.session = new wasm.WasmSession(JSON.stringify({
+      serverUrl: options.serverUrl, noteId: options.noteId, signedIn: !!options.signedIn,
+      ackTimeoutMs: options.ackTimeoutMs ?? 10000, reconnect: options.reconnect ?? true,
+    }), now());
     this.ws = null;
     this.timer = null;
     this.listeners = new Set();
@@ -113,8 +115,29 @@ export class LiveSession {
   }
 }
 
+/**
+ * Run an HTTP API call (see `apiRequest` in the WASM build) with fetch,
+ * never following redirects. Rejects with an Error carrying `kind`.
+ */
+export async function runCall(wasm, call) {
+  const spec = JSON.stringify(call);
+  const request = JSON.parse(wasm.apiRequest(spec));
+  const response = await fetch(request.url, {
+    method: request.method, headers: request.headers, body: request.body ?? undefined, redirect: 'manual',
+  });
+  const headers = [];
+  response.headers.forEach((value, name) => { if (name !== 'set-cookie') headers.push([name, value]); });
+  for (const cookie of response.headers.getSetCookie()) headers.push(['set-cookie', cookie]);
+  const body = new Uint8Array(await response.arrayBuffer());
+  try {
+    return JSON.parse(wasm.apiResult(spec, response.status, JSON.stringify(headers), body));
+  } catch (e) {
+    const parsed = (() => { try { return JSON.parse(e.message); } catch { return null; } })();
+    throw parsed ? Object.assign(new Error(parsed.message), { kind: parsed.kind }) : e;
+  }
+}
+
 /** An anonymous session cookie, the way HedgeDoc hands them out. */
-export async function anonymousCookie(serverUrl) {
-  const response = await fetch(`${serverUrl}/config`, { redirect: 'manual' });
-  return response.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+export function anonymousCookie(wasm, serverUrl) {
+  return runCall(wasm, { call: 'anonymousSession', serverUrl });
 }

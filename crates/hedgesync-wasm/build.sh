@@ -1,11 +1,22 @@
 #!/bin/sh
-# Build the WASM package for Node into crates/hedgesync-wasm/pkg.
+# Build the WASM package: build.sh [nodejs|web] [out-dir]
+#   nodejs (default): crates/hedgesync-wasm/pkg, CommonJS, for the Node tests.
+#   web: an ES module whose initSync() takes the .wasm bytes, for bundling
+#        (the Obsidian plugin embeds them in main.js).
 # Needs the wasm32-unknown-unknown target and a wasm-bindgen CLI matching
 # the wasm-bindgen version in Cargo.lock.
 set -eu
+target=${1:-nodejs}
 cd "$(dirname "$0")/../.."
-cargo build -p hedgesync-wasm --target wasm32-unknown-unknown --release
-wasm-bindgen --target nodejs --out-dir crates/hedgesync-wasm/pkg \
-  target/wasm32-unknown-unknown/release/hedgesync_wasm.wasm
-# The repository's package.json says "type": "module"; this output is CommonJS.
-printf '{ "type": "commonjs" }\n' > crates/hedgesync-wasm/pkg/package.json
+case "$target" in
+  nodejs) out=${2:-crates/hedgesync-wasm/pkg} ;;
+  web) out=${2:-crates/hedgesync-wasm/pkg-web} ;;
+  *) echo "usage: $0 [nodejs|web] [out-dir]" >&2; exit 2 ;;
+esac
+cargo build -p hedgesync-wasm --target wasm32-unknown-unknown --profile wasm-release
+wasm-bindgen --target "$target" --out-dir "$out" --remove-name-section --remove-producers-section \
+  target/wasm32-unknown-unknown/wasm-release/hedgesync_wasm.wasm
+if [ "$target" = nodejs ]; then
+  # The repository's package.json says "type": "module"; this output is CommonJS.
+  printf '{ "type": "commonjs" }\n' > "$out/package.json"
+fi

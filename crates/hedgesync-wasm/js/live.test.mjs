@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { LiveSession, anonymousCookie } from './host.mjs';
+import { LiveSession, anonymousCookie, runCall } from './host.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const require = createRequire(root + 'package.json');
@@ -23,7 +23,7 @@ async function startServer(notes) {
 }
 
 async function open(serverUrl, noteId, extra = {}) {
-  const cookie = extra.cookie ?? await anonymousCookie(serverUrl);
+  const cookie = extra.cookie ?? await anonymousCookie(wasm, serverUrl);
   return LiveSession.open(wasm, { serverUrl, noteId, cookie, WebSocket, ackTimeoutMs: 800, ...extra });
 }
 
@@ -93,4 +93,25 @@ test('cursors reach other clients', async () => {
   a.stop();
   await until(b, () => others(b).length === 0);
   b.stop();
+});
+
+test('operations: diff, transform, compose, apply (UTF-16 offsets)', () => {
+  const a = 'one 😀 two';
+  const op = wasm.diff(a, 'one 😀 2');
+  assert.deepEqual(JSON.parse(op), [7, '2', -3], 'offsets in UTF-16 units, insert before delete');
+  assert.equal(wasm.apply(op, a), 'one 😀 2');
+  const [mine, theirs] = JSON.parse(wasm.transform(JSON.stringify([3, 'X']), JSON.stringify(['Y', 3])));
+  assert.equal(wasm.apply(JSON.stringify(theirs), wasm.apply(JSON.stringify([3, 'X']), 'abc')), 'YabcX');
+  assert.equal(wasm.apply(JSON.stringify(mine), 'Yabc'), 'YabcX');
+  assert.deepEqual(JSON.parse(wasm.compose(JSON.stringify(['a', 1]), JSON.stringify([1, 'b', 1]))), ['ab', 1]);
+  assert.throws(() => wasm.apply(JSON.stringify([5]), 'abc'));
+});
+
+test('HTTP calls run through the host transport', async () => {
+  const url = await startServer({ note: '# Title\nbody' });
+  assert.equal(await runCall(wasm, { call: 'download', serverUrl: url, noteId: 'note' }), '# Title\nbody');
+  const created = await runCall(wasm, { call: 'create', serverUrl: url, text: 'new' });
+  assert.equal(await download(url, created.noteId), 'new');
+  await assert.rejects(runCall(wasm, { call: 'info', serverUrl: url, noteId: 'missing' }), { kind: 'not_found' });
+  await assert.rejects(runCall(wasm, { call: 'profile', serverUrl: url }), { kind: 'unauthorized' });
 });
