@@ -79,6 +79,7 @@ fn owner_actions_by_another_account_fail_at_once() {
     wait(&mut stranger, "the user list arrives", |s| s.own_user().is_some());
     let started = Instant::now();
     let err = stranger.set_permission("locked", Duration::from_secs(10)).unwrap_err();
+    assert!(stranger.can_edit(), "editable: any signed-in account may edit");
     assert_eq!(err.kind(), ErrorKind::Forbidden);
     assert!(started.elapsed() < Duration::from_secs(1), "no waiting for a reply that never comes");
     assert_eq!(stranger.delete(Duration::from_secs(10)).unwrap_err().kind(), ErrorKind::Forbidden);
@@ -99,4 +100,18 @@ fn presence_changes_are_events() {
             None => panic!("no presence event"),
         }
     }
+}
+
+#[test]
+fn owner_only_notes_are_not_editable_by_other_accounts() {
+    let server = TestServer::start();
+    server.sign_in("other", "u2");
+    server.add(&NoteSpec { alias: Some("n"), text: "x", permission: "locked", owner: Some("u1") });
+    let mut owner = client(&server, Some("connect.sid=good")).open("n").unwrap();
+    let mut stranger = client(&server, Some("connect.sid=other")).open("n").unwrap();
+    wait(&mut owner, "the owner's user list", |s| s.own_user().is_some());
+    wait(&mut stranger, "the stranger's user list", |s| s.own_user().is_some());
+    assert!(owner.can_edit());
+    assert!(!stranger.can_edit());
+    assert_eq!(stranger.set_text("y").unwrap_err().kind(), ErrorKind::Forbidden);
 }

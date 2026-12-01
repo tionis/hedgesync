@@ -283,6 +283,11 @@ impl LiveSession {
         self.session.is_synchronized()
     }
 
+    /// Whether the note's permission lets this session edit.
+    pub fn can_edit(&self) -> bool {
+        self.session.can_edit()
+    }
+
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
     }

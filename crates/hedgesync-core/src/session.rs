@@ -374,12 +374,18 @@ impl Session {
         matches!(self.ot, Ot::Synced)
     }
 
-    /// Whether the note's permission lets this session edit (best guess:
-    /// owner-only notes count as editable when signed in).
+    /// Whether the note's permission lets this session edit. Owner-only
+    /// notes (locked, protected, private) count as editable for a signed-in
+    /// session until the user list shows its account isn't the owner's.
     pub fn can_edit(&self) -> bool {
         match self.info.permission.as_str() {
             "freely" | "" => true,
-            "editable" | "limited" | "locked" | "protected" | "private" => self.config.signed_in,
+            "editable" | "limited" => self.config.signed_in,
+            "locked" | "protected" | "private" => {
+                let own = self.own_user().and_then(|u| u.user_id.as_deref());
+                self.config.signed_in
+                    && (own.is_none() || self.info.owner.is_none() || own == self.info.owner.as_deref())
+            }
             _ => false,
         }
     }
