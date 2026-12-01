@@ -13,6 +13,7 @@ use tungstenite::{HandshakeError, Message, WebSocket};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::merge::Merge;
+use crate::note_ref::{encode_uri_component, parse_note_url, NoteRef};
 use crate::session::{Action, Backoff, Event, NoteInfo, Session, SessionConfig, Timestamp};
 use crate::TextOperation;
 
@@ -59,16 +60,214 @@ impl Client {
         Ok(Self { http, config })
     }
 
-    /// A note's current text, over HTTP.
-    pub fn download(&self, note_id: &str) -> Result<String> {
-        let url = format!("{}/{}/download", self.config.server_url, encode_path(note_id));
-        let mut req = self.http.get(url);
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::blocking::RequestBuilder {
+        let mut req = self.http.request(method, format!("{}{path}", self.config.server_url));
         if let Some(cookie) = &self.config.cookie {
             req = req.header(reqwest::header::COOKIE, cookie);
         }
-        let resp = req.send().map_err(http_error)?;
-        check_status(resp.status().as_u16(), "download the note")?;
-        resp.text().map_err(http_error)
+        req
+    }
+
+    fn note_path(note_id: &str, action: &str) -> String {
+        format!("/{}{action}", encode_uri_component(note_id))
+    }
+
+    fn text(&self, resp: reqwest::blocking::Response, what: &str) -> Result<String> {
+        check_status(resp.status().as_u16(), what)?;
+        let text = resp.text().map_err(http_error)?;
+        if let Some(max) = self.config.max_note_len {
+            if crate::text::utf16_len(&text) > max {
+                return Err(Error::new(ErrorKind::TooLarge, format!("the note is longer than the limit of {max} characters")));
+            }
+        }
+        Ok(text)
+    }
+
+    fn json(&self, resp: reqwest::blocking::Response, what: &str) -> Result<serde_json::Value> {
+        check_status(resp.status().as_u16(), what)?;
+        let body = resp.text().map_err(http_error)?;
+        serde_json::from_str(&body)
+            .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not {what}: the answer is not JSON ({e})")))
+    }
+
+    /// The URL a redirect answer points to, resolved against the server; an
+    /// error unless it stays on the server's origin.
+    fn redirect_target(&self, resp: &reqwest::blocking::Response, what: &str) -> Result<url::Url> {
+        let status = resp.status().as_u16();
+        if !(300..400).contains(&status) {
+            check_status(status, what)?;
+            return Err(Error::new(ErrorKind::Protocol, format!("could not {what}: expected a redirect, got HTTP {status}")));
+        }
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| Error::new(ErrorKind::Protocol, format!("could not {what}: redirect without a location")))?;
+        let base = url::Url::parse(&format!("{}/", self.config.server_url))
+            .map_err(|e| Error::new(ErrorKind::Protocol, format!("bad server URL: {e}")))?;
+        let target = base
+            .join(location)
+            .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not {what}: bad redirect ({e})")))?;
+        if target.origin() != base.origin() {
+            return Err(Error::new(
+                ErrorKind::Protocol,
+                format!("could not {what}: the server redirected to another site ({})", target.origin().ascii_serialization()),
+            ));
+        }
+        Ok(target)
+    }
+
+    /// A note's current text, over HTTP.
+    pub fn download(&self, note_id: &str) -> Result<String> {
+        let resp = self
+            .request(reqwest::Method::GET, &Self::note_path(note_id, "/download"))
+            .send()
+            .map_err(http_error)?;
+        self.text(resp, "download the note")
+    }
+
+    /// Create a note. Without an alias HedgeDoc picks the ID; with one
+    /// (FreeURL, if the server allows it) the note gets that name. A
+    /// permission is set afterwards over the realtime connection, which
+    /// needs a signed-in session (the creator owns the note).
+    pub fn create(&self, note: &CreateNote<'_>) -> Result<NoteRef> {
+        let path = match note.alias {
+            Some(alias) => format!("/new/{}", encode_uri_component(alias)),
+            None => "/new".to_owned(),
+        };
+        let resp = self
+            .request(reqwest::Method::POST, &path)
+            .header(reqwest::header::CONTENT_TYPE, "text/markdown")
+            .body(note.text.to_owned())
+            .send()
+            .map_err(http_error)?;
+        let target = self.redirect_target(&resp, "create the note")?;
+        let created = parse_note_url(target.as_str())
+            .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not create the note: {e}")))?;
+        if let Some(permission) = note.permission {
+            self.set_permission(&created.note_id, permission)?;
+        }
+        Ok(NoteRef { server_url: self.config.server_url.clone(), note_id: created.note_id })
+    }
+
+    /// The note's stable identity on this server: its short ID, which stays
+    /// the same under every name (alias or long ID) and is never reused.
+    /// `NotFound` when no note has this name, `Forbidden` when it exists but
+    /// this session may not see it.
+    pub fn resolve(&self, note_id: &str) -> Result<NoteIdentity> {
+        let resp = self
+            .request(reqwest::Method::GET, &Self::note_path(note_id, "/publish"))
+            .send()
+            .map_err(http_error)?;
+        let target = self.redirect_target(&resp, "look up the note")?;
+        let server_path = url::Url::parse(&self.config.server_url).map(|u| u.path().trim_end_matches('/').to_owned());
+        let short = server_path
+            .ok()
+            .and_then(|prefix| target.path().strip_prefix(&format!("{prefix}/s/")).map(str::to_owned))
+            .filter(|s| !s.is_empty() && !s.contains('/'));
+        match short {
+            Some(short_id) => Ok(NoteIdentity { server_url: self.config.server_url.clone(), short_id }),
+            None => Err(Error::new(
+                ErrorKind::Protocol,
+                format!("could not look up the note: unexpected redirect to {}", target.path()),
+            )),
+        }
+    }
+
+    /// The note's metadata from HTTP (`/info`). Permission and owner are
+    /// only known over the realtime connection ([`LiveSession::note_info`]).
+    pub fn info(&self, note_id: &str) -> Result<NoteMetadata> {
+        let resp = self
+            .request(reqwest::Method::GET, &Self::note_path(note_id, "/info"))
+            .send()
+            .map_err(http_error)?;
+        let v = self.json(resp, "read the note's metadata")?;
+        let s = |k: &str| v[k].as_str().map(str::to_owned);
+        Ok(NoteMetadata {
+            title: s("title").unwrap_or_default(),
+            description: s("description"),
+            view_count: v["viewcount"].as_u64().unwrap_or(0),
+            create_time: s("createtime"),
+            update_time: s("updatetime"),
+        })
+    }
+
+    /// The signed-in account's history: notes visited, with tags and pins.
+    pub fn history(&self) -> Result<Vec<HistoryEntry>> {
+        let resp = self.request(reqwest::Method::GET, "/history").send().map_err(http_error)?;
+        if resp.status().as_u16() == 403 {
+            return Err(Error::new(ErrorKind::Unauthorized, "reading the history needs a signed-in session"));
+        }
+        let v = self.json(resp, "read the history")?;
+        if v["status"] == "forbidden" {
+            return Err(Error::new(ErrorKind::Unauthorized, "reading the history needs a signed-in session"));
+        }
+        let entries = v["history"].as_array().cloned().unwrap_or_default();
+        Ok(entries
+            .iter()
+            .map(|e| HistoryEntry {
+                id: e["id"].as_str().unwrap_or_default().to_owned(),
+                title: e["text"].as_str().unwrap_or_default().to_owned(),
+                time: e["time"].as_i64().or_else(|| e["time"].as_str().and_then(|t| t.parse().ok())).unwrap_or(0),
+                tags: e["tags"]
+                    .as_array()
+                    .map(|t| t.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default(),
+                pinned: e["pinned"].as_bool().unwrap_or(false),
+            })
+            .collect())
+    }
+
+    /// Saved revisions of a note, oldest first as the server lists them.
+    pub fn revisions(&self, note_id: &str) -> Result<Vec<RevisionInfo>> {
+        let resp = self
+            .request(reqwest::Method::GET, &Self::note_path(note_id, "/revision"))
+            .send()
+            .map_err(http_error)?;
+        let v = self.json(resp, "list revisions")?;
+        Ok(v["revision"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|r| RevisionInfo { time: r["time"].as_i64().unwrap_or(0), length: r["length"].as_u64().unwrap_or(0) })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// The note's text at a saved revision (`time` from [`Client::revisions`]).
+    pub fn revision(&self, note_id: &str, time: i64) -> Result<String> {
+        let resp = self
+            .request(reqwest::Method::GET, &Self::note_path(note_id, &format!("/revision/{time}")))
+            .send()
+            .map_err(http_error)?;
+        let v = self.json(resp, "read the revision")?;
+        v["content"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::new(ErrorKind::Protocol, "the revision has no content"))
+    }
+
+    /// Change a note's permission (owner only), over a short realtime connection.
+    pub fn set_permission(&self, note_id: &str, permission: &str) -> Result<()> {
+        let mut live = self.open(note_id)?;
+        live.set_permission(permission, self.config.ack_timeout)
+    }
+
+    /// Delete a note (owner only), over a short realtime connection.
+    pub fn delete(&self, note_id: &str) -> Result<()> {
+        let mut live = self.open(note_id)?;
+        live.delete(self.config.ack_timeout)
+    }
+
+    /// The signed-in account's export: a zip of all its notes.
+    pub fn export(&self) -> Result<Vec<u8>> {
+        let resp = self.request(reqwest::Method::GET, "/me/export").send().map_err(http_error)?;
+        match resp.status().as_u16() {
+            401 | 403 => return Err(Error::new(ErrorKind::Unauthorized, "exporting needs a signed-in session")),
+            status => check_status(status, "export the notes")?,
+        }
+        resp.bytes().map(|b| b.to_vec()).map_err(http_error)
     }
 
     /// Open a realtime session and wait until the document has loaded.
@@ -126,6 +325,52 @@ impl Client {
         }
         Ok(cookies.join("; "))
     }
+}
+
+/// A note to create with [`Client::create`].
+#[derive(Debug, Clone, Default)]
+pub struct CreateNote<'a> {
+    pub text: &'a str,
+    /// A name of the caller's choosing (HedgeDoc's FreeURL).
+    pub alias: Option<&'a str>,
+    /// One of [`crate::session::PERMISSIONS`].
+    pub permission: Option<&'a str>,
+}
+
+/// A note's identity on a server: (server URL, short ID).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NoteIdentity {
+    pub server_url: String,
+    pub short_id: String,
+}
+
+/// A note's metadata as `/info` reports it. Times are the server's strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteMetadata {
+    pub title: String,
+    pub description: Option<String>,
+    pub view_count: u64,
+    pub create_time: Option<String>,
+    pub update_time: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// The note's ID as it was visited (alias or long ID).
+    pub id: String,
+    pub title: String,
+    /// Last visit, milliseconds since the Unix epoch.
+    pub time: i64,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevisionInfo {
+    /// Pass to [`Client::revision`]. Milliseconds since the Unix epoch.
+    pub time: i64,
+    /// Length of the text at that revision.
+    pub length: u64,
 }
 
 /// Stops a [`LiveSession`] from another thread.
@@ -227,6 +472,52 @@ impl LiveSession {
         let written = self.session.replace_if_unchanged(base, local, now)?;
         self.perform_actions()?;
         Ok(written)
+    }
+
+    /// Change the note's permission and wait for the server to confirm.
+    /// HedgeDoc ignores the request silently unless this session's account
+    /// owns the note; no confirmation within `timeout` is `Forbidden`.
+    pub fn set_permission(&mut self, permission: &str, timeout: Duration) -> Result<()> {
+        if self.session.note_info().permission == permission {
+            return Ok(());
+        }
+        self.session.set_permission(permission)?;
+        self.perform_actions()?;
+        let deadline = Instant::now() + timeout;
+        while self.session.note_info().permission != permission {
+            match self.next_event(Some(deadline))? {
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::Forbidden,
+                        "the server did not confirm the permission change; only the note's owner can change it",
+                    ))
+                }
+                Some(Event::Stopped(e)) => return Err(e),
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete the note and wait for the server to confirm. No confirmation
+    /// within `timeout` is `Forbidden` (only the owner can delete).
+    pub fn delete(&mut self, timeout: Duration) -> Result<()> {
+        self.session.delete_note()?;
+        self.perform_actions()?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.next_event(Some(deadline))? {
+                Some(Event::Deleted) => return Ok(()),
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::Forbidden,
+                        "the server did not confirm the deletion; only the note's owner can delete it",
+                    ))
+                }
+                Some(Event::Stopped(e)) => return Err(e),
+                Some(_) => {}
+            }
+        }
     }
 
     /// Wait until the server acknowledged every local edit. Events that
@@ -462,8 +753,4 @@ fn status_error(status: u16, what: &str) -> Error {
         _ => ErrorKind::Protocol,
     };
     Error::new(kind, format!("could not {what}: HTTP {status}"))
-}
-
-fn encode_path(segment: &str) -> String {
-    url::form_urlencoded::byte_serialize(segment.as_bytes()).collect::<String>().replace('+', "%20")
 }

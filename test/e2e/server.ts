@@ -75,6 +75,8 @@ export async function startTestServer(initial: Record<string, string | { documen
       const id = decodeURIComponent(rawId);
       const existing = notes.get(id);
       if (!existing) return send(404, 'Not found'); // findNote without create
+      // Like HedgeDoc 1: a private note is visible to its owner only.
+      if (existing.permission === 'private' && userOf(req.headers.cookie) !== existing.owner) return send(403, 'Forbidden');
       if (act === 'publish' || act === 'slide') {
         res.writeHead(302, { location: `http://${req.headers.host}/${act === 'publish' ? 's' : 'p'}/short-${id}` });
         return res.end();
@@ -115,8 +117,10 @@ export async function startTestServer(initial: Record<string, string | { documen
       });
       return;
     }
-    if (url.pathname === '/new' && (req.method === 'POST' || req.method === 'GET')) {
-      const id = `created${++created}`;
+    const alias = /^\/new\/([^/]+)$/.exec(url.pathname);
+    if (alias && req.method === 'POST' && notes.has(decodeURIComponent(alias[1]))) return send(409, 'Conflict');
+    if ((url.pathname === '/new' || alias) && (req.method === 'POST' || req.method === 'GET')) {
+      const id = alias ? decodeURIComponent(alias[1]) : `created${++created}`;
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
@@ -147,6 +151,11 @@ export async function startTestServer(initial: Record<string, string | { documen
       res.writeHead(200, { 'content-type': 'image/png' });
       res.end(Buffer.from(body.slice(start, end), 'latin1'));
       return;
+    }
+    if (url.pathname === '/me/export') {
+      if (!userOf(req.headers.cookie)) return send(403, 'Forbidden');
+      res.writeHead(200, { 'content-type': 'application/zip' });
+      return res.end(Buffer.from('PK\x03\x04 stand-in export'));
     }
     if (url.pathname === '/config') {
       return send(200, "window.domain = 'localhost'\nwindow.urlpath = ''\nwindow.version = '1.12.2'\nwindow.userToken = 'tok'\n", 'application/javascript');

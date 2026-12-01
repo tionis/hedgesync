@@ -3,61 +3,12 @@
 
 #![cfg(feature = "blocking")]
 
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+mod common;
+
 use std::time::{Duration, Instant};
 
 use hedgesync_core::blocking::{Client, ClientConfig};
 use hedgesync_core::{ErrorKind, Event};
-
-struct Server {
-    child: Child,
-    url: String,
-}
-
-impl Server {
-    fn start(notes: serde_json::Value) -> Option<Server> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut child = Command::new("bun")
-            .arg("test/e2e/serve.ts")
-            .arg(notes.to_string())
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .ok()?;
-        let mut line = String::new();
-        BufReader::new(child.stdout.as_mut()?).read_line(&mut line).ok()?;
-        Some(Server { child, url: line.trim().to_owned() })
-    }
-
-    fn client(&self, cookie: Option<&str>) -> Client {
-        let mut config = ClientConfig::new(&self.url);
-        config.cookie = cookie.map(str::to_owned);
-        config.ack_timeout = Duration::from_millis(800);
-        Client::new(config).unwrap()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take().map(|mut s| s.flush()));
-        let _ = self.child.wait();
-    }
-}
-
-macro_rules! server {
-    ($($notes:tt)+) => {
-        match Server::start(serde_json::json!($($notes)+)) {
-            Some(s) => s,
-            None => {
-                eprintln!("bun not available; skipping");
-                return;
-            }
-        }
-    };
-}
 
 /// Read events until `pred` matches one, or fail after 5 s.
 fn wait_for(live: &mut hedgesync_core::blocking::LiveSession, pred: impl Fn(&Event) -> bool) -> Event {
