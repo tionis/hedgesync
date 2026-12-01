@@ -14,9 +14,10 @@
   messages), plus `settleMs` (haunt when a victim pauses) and `linger`.
 - Rust: a Cargo workspace (`crates/`, MIT OR Apache-2.0), the start of a
   move to Rust. The TypeScript CLI and library are unchanged.
-  - `hedgesync-core`: the live editing session (ot.js operations, reconnects
-    that resend, acknowledge or rebase unconfirmed edits, three-way merge with
-    conflict ranges), HedgeDoc's HTTP operations, note links and frontmatter
+  - `hedgesync-core`: the live editing session (ot.js operations; reconnects
+    that fetch the edits missed meanwhile and resend or acknowledge
+    unconfirmed ones; three-way merge with conflict ranges; who else has the
+    note open, and their cursors), HedgeDoc's HTTP operations, note links and frontmatter
     bindings (read exactly as the Obsidian plugin reads them), and the session
     cookie store. The session needs no async runtime: a blocking client runs
     it on a socket, and a host can drive it from anything else.
