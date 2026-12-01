@@ -8,6 +8,7 @@
 //! - [`blocking`] (feature `blocking`): a blocking client on reqwest and
 //!   tungstenite that drives the session.
 
+pub mod cookie_store;
 pub mod diff;
 pub mod error;
 pub mod merge;
