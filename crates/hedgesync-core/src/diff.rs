@@ -18,6 +18,11 @@ enum Edit {
 
 /// An operation turning `a` into `b` that retains unchanged text, so
 /// concurrent edits inside it survive a transform.
+///
+/// Strips the common prefix and suffix, then diffs the middle by lines and
+/// refines each changed run of lines by characters. A change within one line
+/// is diffed by characters directly. Each Myers pass has a work budget; past
+/// it, that part becomes one coarse replace.
 pub fn diff(a: &str, b: &str) -> TextOperation {
     let mut op = TextOperation::new();
     if a == b {
@@ -33,36 +38,86 @@ pub fn diff(a: &str, b: &str) -> TextOperation {
     let mid_b = &b[prefix..b.len() - suffix];
 
     op.retain(units(&a[..prefix]));
-    let edits = if !mid_a.is_empty() && !mid_b.is_empty() { myers(mid_a, mid_b) } else { None };
-    match edits {
-        Some(edits) => {
-            let (mut ia, mut ib) = (0, 0);
-            let mut buf = [0u8; 4];
-            for e in edits {
-                match e {
-                    Edit::Equal => {
-                        op.retain(mid_a[ia].len_utf16());
-                        ia += 1;
-                        ib += 1;
-                    }
-                    Edit::Delete => {
-                        op.delete(mid_a[ia].len_utf16());
-                        ia += 1;
-                    }
-                    Edit::Insert => {
-                        op.insert(mid_b[ib].encode_utf8(&mut buf));
-                        ib += 1;
-                    }
-                }
-            }
-        }
-        None => {
-            op.delete(units(mid_a));
-            op.insert(&mid_b.iter().collect::<String>());
-        }
+    if mid_a.contains(&'\n') || mid_b.contains(&'\n') {
+        diff_lines(&mut op, mid_a, mid_b);
+    } else {
+        diff_chars(&mut op, mid_a, mid_b);
     }
     op.retain(units(&a[a.len() - suffix..]));
     op
+}
+
+/// Lines with their terminating newline.
+fn lines(text: &[char]) -> Vec<&[char]> {
+    text.split_inclusive(|c| *c == '\n').collect()
+}
+
+fn diff_lines(op: &mut TextOperation, a: &[char], b: &[char]) {
+    let (la, lb) = (lines(a), lines(b));
+    let Some(edits) = myers(&la, &lb) else {
+        return replace(op, a, b);
+    };
+    // Walk the line script; each run of deleted/inserted lines between equal
+    // lines is one hunk, refined by characters.
+    let (mut ia, mut ib) = (0, 0);
+    let (mut hunk_a, mut hunk_b): (Vec<char>, Vec<char>) = (Vec::new(), Vec::new());
+    let flush = |op: &mut TextOperation, ha: &mut Vec<char>, hb: &mut Vec<char>| {
+        if !ha.is_empty() || !hb.is_empty() {
+            diff_chars(op, ha, hb);
+            ha.clear();
+            hb.clear();
+        }
+    };
+    for e in edits {
+        match e {
+            Edit::Equal => {
+                flush(op, &mut hunk_a, &mut hunk_b);
+                op.retain(units(la[ia]));
+                ia += 1;
+                ib += 1;
+            }
+            Edit::Delete => {
+                hunk_a.extend_from_slice(la[ia]);
+                ia += 1;
+            }
+            Edit::Insert => {
+                hunk_b.extend_from_slice(lb[ib]);
+                ib += 1;
+            }
+        }
+    }
+    flush(op, &mut hunk_a, &mut hunk_b);
+}
+
+fn diff_chars(op: &mut TextOperation, a: &[char], b: &[char]) {
+    let edits = if !a.is_empty() && !b.is_empty() { myers(a, b) } else { None };
+    let Some(edits) = edits else {
+        return replace(op, a, b);
+    };
+    let (mut ia, mut ib) = (0, 0);
+    let mut buf = [0u8; 4];
+    for e in edits {
+        match e {
+            Edit::Equal => {
+                op.retain(a[ia].len_utf16());
+                ia += 1;
+                ib += 1;
+            }
+            Edit::Delete => {
+                op.delete(a[ia].len_utf16());
+                ia += 1;
+            }
+            Edit::Insert => {
+                op.insert(b[ib].encode_utf8(&mut buf));
+                ib += 1;
+            }
+        }
+    }
+}
+
+fn replace(op: &mut TextOperation, a: &[char], b: &[char]) {
+    op.delete(units(a));
+    op.insert(&b.iter().collect::<String>());
 }
 
 fn units(chars: &[char]) -> usize {
@@ -70,8 +125,11 @@ fn units(chars: &[char]) -> usize {
 }
 
 /// Myers O((N+M)·D). The edit script in forward order, or `None` past budget.
-fn myers(a: &[char], b: &[char]) -> Option<Vec<Edit>> {
+fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Edit>> {
     let (n, m) = (a.len() as isize, b.len() as isize);
+    if n + m == 0 {
+        return Some(Vec::new());
+    }
     let max_d = (a.len() + b.len()).min(MAX_EDIT_DISTANCE).min(MAX_WORK / (a.len() + b.len())) as isize;
     if max_d < 1 {
         return None;
@@ -148,6 +206,36 @@ mod tests {
         roundtrip("a😀b", "a😁b");
         roundtrip("😀😀", "😀x😀");
         roundtrip("line1\nline2\nline3", "line1\nline2 changed\nline3\nline4");
+    }
+
+    #[test]
+    fn multiline_roundtrip() {
+        roundtrip("a\nb\nc\n", "a\nB\nc\nd\n");
+        roundtrip("a\nb\nc", "x\na\nc");
+        roundtrip("one\ntwo\n", "");
+        roundtrip("", "one\ntwo\n");
+        roundtrip("keep\nold line\nkeep\n", "keep\nnew line\nkeep\n");
+    }
+
+    #[test]
+    fn refines_changed_lines_by_characters() {
+        let op = diff("keep\nold line\nkeep\n", "keep\nnew line\nkeep\n");
+        // Only "old" -> "new" changes; " line" and the newlines are retained.
+        assert_eq!(op.apply("keep\nold line\nkeep\n").unwrap(), "keep\nnew line\nkeep\n");
+        let deleted: usize = op.ops().iter().map(|o| if let crate::operation::Op::Delete(n) = o { *n } else { 0 }).sum();
+        assert!(deleted <= 3, "{:?}", op.ops());
+    }
+
+    #[test]
+    fn large_rewrite_is_fast() {
+        // About 1 MB, every line changed: the line pass gives up quickly and
+        // falls back to coarse replaces instead of a huge character diff.
+        let a: String = (0..40_000).map(|i| format!("line number {i} of the old note\n")).collect();
+        let b: String = (0..40_000).map(|i| format!("row {i} in a rewritten note!\n")).collect();
+        let started = std::time::Instant::now();
+        let op = diff(&a, &b);
+        assert_eq!(op.apply(&a).unwrap(), b);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]
