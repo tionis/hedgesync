@@ -14,7 +14,10 @@ case "$target" in
   *) echo "usage: $0 [nodejs|web] [out-dir]" >&2; exit 2 ;;
 esac
 cargo build -p hedgesync-wasm --target wasm32-unknown-unknown --profile wasm-release
-wasm-bindgen --target "$target" --out-dir "$out" --remove-name-section --remove-producers-section \
+extra=
+# Hosts embed the bytes and call initSync; no fetch of a file next to the module.
+[ "$target" = web ] && extra=--omit-default-module-path
+wasm-bindgen --target "$target" --out-dir "$out" --remove-name-section --remove-producers-section $extra \
   target/wasm32-unknown-unknown/wasm-release/hedgesync_wasm.wasm
 if [ "$target" = nodejs ]; then
   # The repository's package.json says "type": "module"; this output is CommonJS.
