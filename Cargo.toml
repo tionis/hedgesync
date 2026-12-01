@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hedgesync-core", "crates/hedgesync-wasm"]
+members = ["crates/hedgesync-core", "crates/hedgesync-testserver", "crates/hedgesync-wasm"]
 
 [workspace.package]
 edition = "2021"

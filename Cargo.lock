@@ -263,6 +263,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hedgesync-testserver"
+version = "0.1.0"
+dependencies = [
+ "hedgesync-core",
+ "httparse",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
 name = "hedgesync-wasm"
 version = "0.1.0"
 dependencies = [

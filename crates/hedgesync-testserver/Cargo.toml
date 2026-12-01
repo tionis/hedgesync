@@ -1,0 +1,17 @@
+[package]
+name = "hedgesync-testserver"
+version = "0.1.0"
+description = "An in-process HedgeDoc 1 stand-in for tests: the realtime protocol and the HTTP routes hedgesync uses, with hooks for faults"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hedgesync-core = { path = "../hedgesync-core", default-features = false }
+serde_json = { workspace = true }
+tungstenite = { workspace = true }
+httparse = "1"
+
+[dev-dependencies]
+hedgesync-core = { path = "../hedgesync-core" }
