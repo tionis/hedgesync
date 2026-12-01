@@ -18,7 +18,8 @@ fn create_download_and_resolve() {
     assert_eq!(client.download(&note.note_id).unwrap(), "# Created\n");
 
     let identity = client.resolve(&note.note_id).unwrap();
-    assert_eq!(identity.short_id, format!("short-{}", note.note_id));
+    assert_eq!(identity.public_id, format!("short-{}", note.note_id));
+    assert_eq!(identity.created, "2026-01-01T00:00:00.000Z");
     assert_eq!(client.resolve("nope").unwrap_err().kind(), ErrorKind::NotFound);
 }
 

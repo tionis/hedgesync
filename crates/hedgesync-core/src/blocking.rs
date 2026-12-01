@@ -150,8 +150,14 @@ impl Client {
         Ok(NoteRef { server_url: self.config.server_url.clone(), note_id: created.note_id })
     }
 
-    /// The note's stable identity on this server: its short ID, which stays
-    /// the same under every name (alias or long ID) and is never reused.
+    /// The note's identity on this server, for noticing when a name
+    /// starts pointing at a different note.
+    ///
+    /// HedgeDoc 1 publishes a note under its alias if it has one, else its
+    /// short ID (`/{id}/publish` redirects to `/s/{that}`); neither changes
+    /// over the note's life, but a deleted alias can be taken again by a new
+    /// note, so the identity also carries the note's creation time.
+    /// Two requests (`/publish`, `/info`), neither of which creates a note.
     /// `NotFound` when no note has this name, `Forbidden` when it exists but
     /// this session may not see it.
     pub fn resolve(&self, note_id: &str) -> Result<NoteIdentity> {
@@ -161,17 +167,21 @@ impl Client {
             .map_err(http_error)?;
         let target = self.redirect_target(&resp, "look up the note")?;
         let server_path = url::Url::parse(&self.config.server_url).map(|u| u.path().trim_end_matches('/').to_owned());
-        let short = server_path
+        let published = server_path
             .ok()
             .and_then(|prefix| target.path().strip_prefix(&format!("{prefix}/s/")).map(str::to_owned))
-            .filter(|s| !s.is_empty() && !s.contains('/'));
-        match short {
-            Some(short_id) => Ok(NoteIdentity { server_url: self.config.server_url.clone(), short_id }),
-            None => Err(Error::new(
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+            .and_then(|s| crate::note_ref::decode_uri_component(&s));
+        let Some(public_id) = published else {
+            return Err(Error::new(
                 ErrorKind::Protocol,
                 format!("could not look up the note: unexpected redirect to {}", target.path()),
-            )),
-        }
+            ));
+        };
+        let created = self.info(note_id)?.create_time.ok_or_else(|| {
+            Error::new(ErrorKind::Protocol, "could not look up the note: the server did not say when it was created")
+        })?;
+        Ok(NoteIdentity { server_url: self.config.server_url.clone(), public_id, created })
     }
 
     /// The note's metadata from HTTP (`/info`). Permission and owner are
@@ -337,11 +347,17 @@ pub struct CreateNote<'a> {
     pub permission: Option<&'a str>,
 }
 
-/// A note's identity on a server: (server URL, short ID).
+/// A note's identity on a server (see [`Client::resolve`]). Equal
+/// identities are the same note.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NoteIdentity {
     pub server_url: String,
-    pub short_id: String,
+    /// The name the note is published under: its alias, or its short ID
+    /// when it has none. HedgeDoc 1 exposes no other ID for aliased notes.
+    pub public_id: String,
+    /// When the note was created, as the server reports it. Tells a note
+    /// from a later one that took over a deleted alias.
+    pub created: String,
 }
 
 /// A note's metadata as `/info` reports it. Times are the server's strings.

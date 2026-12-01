@@ -228,7 +228,7 @@ pub fn encode_uri_component(s: &str) -> String {
 }
 
 /// JavaScript's `decodeURIComponent`; `None` where it would throw.
-fn decode_uri_component(s: &str) -> Option<String> {
+pub fn decode_uri_component(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
