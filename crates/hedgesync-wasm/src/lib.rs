@@ -158,7 +158,7 @@ impl WasmSession {
     /// `{"text":…,"mergedOthers":bool}`
     pub fn merge(&mut self, base: &str, local: &str, now: f64) -> Result<String, JsError> {
         let m = self.inner.merge(base, local, ts(now)).map_err(js_error)?;
-        Ok(json!({ "text": m.text, "mergedOthers": m.merged_others }).to_string())
+        Ok(json!({ "text": m.text, "mergedOthers": m.merged_others, "conflicts": conflicts(&m) }).to_string())
     }
 
     #[wasm_bindgen(js_name = replaceIfUnchanged)]
@@ -171,5 +171,13 @@ impl WasmSession {
 #[wasm_bindgen]
 pub fn merge(base: &str, local: &str, current: &str) -> Result<String, JsError> {
     let m = hedgesync_core::merge::merge(base, local, current).map_err(|e| js_error(e.into()))?;
-    Ok(json!({ "text": m.text, "mergedOthers": m.merged_others, "operation": m.operation.to_json() }).to_string())
+    Ok(json!({
+        "text": m.text, "mergedOthers": m.merged_others, "conflicts": conflicts(&m), "operation": m.operation.to_json(),
+    })
+    .to_string())
+}
+
+/// Conflict ranges as `[start, end]` in UTF-16 units of the base, JavaScript's string offsets.
+fn conflicts(m: &hedgesync_core::Merge) -> Value {
+    Value::Array(m.conflict_ranges_utf16().into_iter().map(|r| json!([r.start, r.end])).collect())
 }

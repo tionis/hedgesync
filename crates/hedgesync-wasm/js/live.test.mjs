@@ -50,7 +50,7 @@ test('merge keeps concurrent edits', async () => {
   await other.flush();
   const route = await open(url, 'note');
   const merged = route.merge('one\ntwo\nthree\n', 'one\nTWO\nthree\n');
-  assert.deepEqual(merged, { text: 'one\nTWO\nthree\nfour\n', mergedOthers: true });
+  assert.deepEqual(merged, { text: 'one\nTWO\nthree\nfour\n', mergedOthers: true, conflicts: [] });
   await route.flush();
   assert.equal(await download(url, 'note'), 'one\nTWO\nthree\nfour\n');
   assert.equal(route.replaceIfUnchanged('one\ntwo\nthree\n', 'x'), false);
