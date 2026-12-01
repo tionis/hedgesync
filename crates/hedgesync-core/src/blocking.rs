@@ -362,7 +362,7 @@ impl LiveSession {
         if self.cancel.is_cancelled() {
             return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
         }
-        match tungstenite::client_tls_with_config(request, stream, None, None) {
+        match tungstenite::client_tls_with_config(request, stream, None, Some(tls_connector()?)) {
             Ok((ws, _)) => {
                 self.ws = Some(ws);
                 Ok(())
@@ -391,6 +391,22 @@ impl Drop for LiveSession {
     fn drop(&mut self) {
         self.drop_socket();
     }
+}
+
+/// TLS for the websocket: rustls on ring with the Mozilla roots from
+/// webpki-roots, the same stack reqwest's `rustls-tls` uses for HTTP.
+fn tls_connector() -> Result<tungstenite::Connector> {
+    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    if let Some(config) = CONFIG.get() {
+        return Ok(tungstenite::Connector::Rustls(config.clone()));
+    }
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| Error::new(ErrorKind::Transport, format!("could not set up TLS: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(tungstenite::Connector::Rustls(CONFIG.get_or_init(|| Arc::new(config)).clone()))
 }
 
 fn http_error(e: reqwest::Error) -> Error {
