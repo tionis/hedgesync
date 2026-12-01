@@ -11,9 +11,10 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
+use crate::api::{Api, Call, HttpResponse};
 use crate::error::{Error, ErrorKind, Result};
 use crate::merge::Merge;
-use crate::note_ref::{encode_uri_component, parse_note_url, NoteRef};
+use crate::note_ref::NoteRef;
 use crate::presence::{Cursor, User};
 use crate::session::{Action, Backoff, Event, NoteInfo, Session, SessionConfig, Timestamp};
 use crate::TextOperation;
@@ -45,8 +46,11 @@ impl ClientConfig {
     }
 }
 
+pub use crate::api::{CreateNote, HistoryEntry, NoteIdentity, NoteMetadata, Profile, PublicView, RevisionInfo};
+
 pub struct Client {
     http: reqwest::blocking::Client,
+    api: Api,
     config: ClientConfig,
 }
 
@@ -58,79 +62,42 @@ impl Client {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::new(ErrorKind::Transport, format!("could not set up HTTP: {e}")))?;
-        Ok(Self { http, config })
+        let mut api = Api::new(&config.server_url, config.cookie.clone());
+        api.max_note_len = config.max_note_len;
+        Ok(Self { http, api, config })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::blocking::RequestBuilder {
-        let mut req = self.http.request(method, format!("{}{path}", self.config.server_url));
-        if let Some(cookie) = &self.config.cookie {
-            req = req.header(reqwest::header::COOKIE, cookie);
+    /// The calls this client makes, for running them elsewhere.
+    pub fn api(&self) -> &Api {
+        &self.api
+    }
+
+    /// Run an API call over HTTP.
+    pub fn run<T>(&self, call: Call<T>) -> Result<T> {
+        let req = call.request();
+        let method = reqwest::Method::from_bytes(req.method.as_bytes())
+            .map_err(|_| Error::new(ErrorKind::Protocol, format!("bad HTTP method {}", req.method)))?;
+        let mut builder = self.http.request(method, &req.url);
+        for (name, value) in &req.headers {
+            builder = builder.header(name, value);
         }
-        req
-    }
-
-    fn note_path(note_id: &str, action: &str) -> String {
-        format!("/{}{action}", encode_uri_component(note_id))
-    }
-
-    fn text(&self, resp: reqwest::blocking::Response, what: &str) -> Result<String> {
-        check_status(resp.status().as_u16(), what)?;
-        let text = resp.text().map_err(http_error)?;
-        if let Some(max) = self.config.max_note_len {
-            if crate::text::utf16_len(&text) > max {
-                return Err(Error::new(
-                    ErrorKind::TooLarge,
-                    format!("the note is longer than the limit of {max} characters"),
-                ));
-            }
+        if let Some(body) = &req.body {
+            builder = builder.body(body.clone());
         }
-        Ok(text)
-    }
-
-    fn json(&self, resp: reqwest::blocking::Response, what: &str) -> Result<serde_json::Value> {
-        check_status(resp.status().as_u16(), what)?;
-        let body = resp.text().map_err(http_error)?;
-        serde_json::from_str(&body)
-            .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not {what}: the answer is not JSON ({e})")))
-    }
-
-    /// The URL a redirect answer points to, resolved against the server; an
-    /// error unless it stays on the server's origin.
-    fn redirect_target(&self, resp: &reqwest::blocking::Response, what: &str) -> Result<url::Url> {
+        let resp = builder.send().map_err(http_error)?;
         let status = resp.status().as_u16();
-        if !(300..400).contains(&status) {
-            check_status(status, what)?;
-            return Err(Error::new(
-                ErrorKind::Protocol,
-                format!("could not {what}: expected a redirect, got HTTP {status}"),
-            ));
-        }
-        let location =
-            resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).ok_or_else(|| {
-                Error::new(ErrorKind::Protocol, format!("could not {what}: redirect without a location"))
-            })?;
-        let base = url::Url::parse(&format!("{}/", self.config.server_url))
-            .map_err(|e| Error::new(ErrorKind::Protocol, format!("bad server URL: {e}")))?;
-        let target = base
-            .join(location)
-            .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not {what}: bad redirect ({e})")))?;
-        if target.origin() != base.origin() {
-            return Err(Error::new(
-                ErrorKind::Protocol,
-                format!(
-                    "could not {what}: the server redirected to another site ({})",
-                    target.origin().ascii_serialization()
-                ),
-            ));
-        }
-        Ok(target)
+        let headers = resp
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+            .collect();
+        let body = resp.bytes().map_err(http_error)?.to_vec();
+        call.finish(&HttpResponse { status, headers, body })
     }
 
     /// A note's current text, over HTTP.
     pub fn download(&self, note_id: &str) -> Result<String> {
-        let resp =
-            self.request(reqwest::Method::GET, &Self::note_path(note_id, "/download")).send().map_err(http_error)?;
-        self.text(resp, "download the note")
+        self.run(self.api.download(note_id))
     }
 
     /// Create a note. Without an alias HedgeDoc picks the ID; with one
@@ -138,23 +105,11 @@ impl Client {
     /// permission is set afterwards over the realtime connection, which
     /// needs a signed-in session (the creator owns the note).
     pub fn create(&self, note: &CreateNote<'_>) -> Result<NoteRef> {
-        let path = match note.alias {
-            Some(alias) => format!("/new/{}", encode_uri_component(alias)),
-            None => "/new".to_owned(),
-        };
-        let resp = self
-            .request(reqwest::Method::POST, &path)
-            .header(reqwest::header::CONTENT_TYPE, "text/markdown")
-            .body(note.text.to_owned())
-            .send()
-            .map_err(http_error)?;
-        let target = self.redirect_target(&resp, "create the note")?;
-        let created = parse_note_url(target.as_str())
-            .map_err(|e| Error::new(ErrorKind::Protocol, format!("could not create the note: {e}")))?;
+        let created = self.run(self.api.create(note))?;
         if let Some(permission) = note.permission {
             self.set_permission(&created.note_id, permission)?;
         }
-        Ok(NoteRef { server_url: self.config.server_url.clone(), note_id: created.note_id })
+        Ok(created)
     }
 
     /// The note's identity on this server, for noticing when a name
@@ -168,97 +123,45 @@ impl Client {
     /// `NotFound` when no note has this name, `Forbidden` when it exists but
     /// this session may not see it.
     pub fn resolve(&self, note_id: &str) -> Result<NoteIdentity> {
-        let resp =
-            self.request(reqwest::Method::GET, &Self::note_path(note_id, "/publish")).send().map_err(http_error)?;
-        let target = self.redirect_target(&resp, "look up the note")?;
-        let server_path = url::Url::parse(&self.config.server_url).map(|u| u.path().trim_end_matches('/').to_owned());
-        let published = server_path
-            .ok()
-            .and_then(|prefix| target.path().strip_prefix(&format!("{prefix}/s/")).map(str::to_owned))
-            .filter(|s| !s.is_empty() && !s.contains('/'))
-            .and_then(|s| crate::note_ref::decode_uri_component(&s));
-        let Some(public_id) = published else {
-            return Err(Error::new(
-                ErrorKind::Protocol,
-                format!("could not look up the note: unexpected redirect to {}", target.path()),
-            ));
-        };
-        let created = self.info(note_id)?.create_time.ok_or_else(|| {
-            Error::new(ErrorKind::Protocol, "could not look up the note: the server did not say when it was created")
-        })?;
-        Ok(NoteIdentity { server_url: self.config.server_url.clone(), public_id, created })
+        let public_id = self.run(self.api.published_name(note_id))?;
+        let info = self.info(note_id)?;
+        crate::api::identity(&self.api, public_id, &info)
+    }
+
+    /// Where the note is read publicly (published page or slides).
+    pub fn public_url(&self, note_id: &str, view: PublicView) -> Result<String> {
+        self.run(self.api.public_url(note_id, view))
     }
 
     /// The note's metadata from HTTP (`/info`). Permission and owner are
     /// only known over the realtime connection ([`LiveSession::note_info`]).
     pub fn info(&self, note_id: &str) -> Result<NoteMetadata> {
-        let resp = self.request(reqwest::Method::GET, &Self::note_path(note_id, "/info")).send().map_err(http_error)?;
-        let v = self.json(resp, "read the note's metadata")?;
-        let s = |k: &str| v[k].as_str().map(str::to_owned);
-        Ok(NoteMetadata {
-            title: s("title").unwrap_or_default(),
-            description: s("description"),
-            view_count: v["viewcount"].as_u64().unwrap_or(0),
-            create_time: s("createtime"),
-            update_time: s("updatetime"),
-        })
+        self.run(self.api.info(note_id))
+    }
+
+    /// The signed-in account; `Unauthorized` for an anonymous session.
+    pub fn profile(&self) -> Result<Profile> {
+        self.run(self.api.profile())
     }
 
     /// The signed-in account's history: notes visited, with tags and pins.
     pub fn history(&self) -> Result<Vec<HistoryEntry>> {
-        let resp = self.request(reqwest::Method::GET, "/history").send().map_err(http_error)?;
-        if resp.status().as_u16() == 403 {
-            return Err(Error::new(ErrorKind::Unauthorized, "reading the history needs a signed-in session"));
-        }
-        let v = self.json(resp, "read the history")?;
-        if v["status"] == "forbidden" {
-            return Err(Error::new(ErrorKind::Unauthorized, "reading the history needs a signed-in session"));
-        }
-        let entries = v["history"].as_array().cloned().unwrap_or_default();
-        Ok(entries
-            .iter()
-            .map(|e| HistoryEntry {
-                id: e["id"].as_str().unwrap_or_default().to_owned(),
-                title: e["text"].as_str().unwrap_or_default().to_owned(),
-                time: e["time"].as_i64().or_else(|| e["time"].as_str().and_then(|t| t.parse().ok())).unwrap_or(0),
-                tags: e["tags"]
-                    .as_array()
-                    .map(|t| t.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
-                    .unwrap_or_default(),
-                pinned: e["pinned"].as_bool().unwrap_or(false),
-            })
-            .collect())
+        self.run(self.api.history())
     }
 
-    /// Saved revisions of a note, oldest first as the server lists them.
+    /// Pin or unpin a note in the signed-in account's history.
+    pub fn set_history_pinned(&self, note_id: &str, pinned: bool) -> Result<()> {
+        self.run(self.api.set_history_pinned(note_id, pinned))
+    }
+
+    /// Saved revisions of a note, as the server lists them.
     pub fn revisions(&self, note_id: &str) -> Result<Vec<RevisionInfo>> {
-        let resp =
-            self.request(reqwest::Method::GET, &Self::note_path(note_id, "/revision")).send().map_err(http_error)?;
-        let v = self.json(resp, "list revisions")?;
-        Ok(v["revision"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .map(|r| RevisionInfo {
-                        time: r["time"].as_i64().unwrap_or(0),
-                        length: r["length"].as_u64().unwrap_or(0),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default())
+        self.run(self.api.revisions(note_id))
     }
 
     /// The note's text at a saved revision (`time` from [`Client::revisions`]).
     pub fn revision(&self, note_id: &str, time: i64) -> Result<String> {
-        let resp = self
-            .request(reqwest::Method::GET, &Self::note_path(note_id, &format!("/revision/{time}")))
-            .send()
-            .map_err(http_error)?;
-        let v = self.json(resp, "read the revision")?;
-        v["content"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| Error::new(ErrorKind::Protocol, "the revision has no content"))
+        self.run(self.api.revision(note_id, time))
     }
 
     /// Change a note's permission (owner only), over a short realtime connection.
@@ -275,12 +178,7 @@ impl Client {
 
     /// The signed-in account's export: a zip of all its notes.
     pub fn export(&self) -> Result<Vec<u8>> {
-        let resp = self.request(reqwest::Method::GET, "/me/export").send().map_err(http_error)?;
-        match resp.status().as_u16() {
-            401 | 403 => return Err(Error::new(ErrorKind::Unauthorized, "exporting needs a signed-in session")),
-            status => check_status(status, "export the notes")?,
-        }
-        resp.bytes().map(|b| b.to_vec()).map_err(http_error)
+        self.run(self.api.export())
     }
 
     /// Open a realtime session and wait until the document has loaded.
@@ -293,12 +191,12 @@ impl Client {
     pub fn open_with(&self, note_id: &str, cancel: CancelHandle) -> Result<LiveSession> {
         let cookie = match &self.config.cookie {
             Some(c) => c.clone(),
-            None => self.anonymous_cookie()?,
+            None => self.run(self.api.anonymous_session())?,
         };
         if cancel.is_cancelled() {
             return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
         }
-        let mut config = SessionConfig::new(&self.config.server_url, note_id);
+        let mut config = SessionConfig::new(self.api.server_url(), note_id);
         config.signed_in = self.config.cookie.is_some();
         config.connect_timeout = self.config.connect_timeout;
         config.ack_timeout = self.config.ack_timeout;
@@ -316,74 +214,6 @@ impl Client {
             }
         }
     }
-
-    fn anonymous_cookie(&self) -> Result<String> {
-        let resp = self.http.get(format!("{}/config", self.config.server_url)).send().map_err(http_error)?;
-        let cookies: Vec<String> = resp
-            .headers()
-            .get_all(reqwest::header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .filter_map(|v| v.split(';').next())
-            .map(|v| v.trim().to_owned())
-            .collect();
-        if cookies.is_empty() {
-            return Err(Error::new(ErrorKind::Protocol, "the server did not hand out a session"));
-        }
-        Ok(cookies.join("; "))
-    }
-}
-
-/// A note to create with [`Client::create`].
-#[derive(Debug, Clone, Default)]
-pub struct CreateNote<'a> {
-    pub text: &'a str,
-    /// A name of the caller's choosing (HedgeDoc's FreeURL).
-    pub alias: Option<&'a str>,
-    /// One of [`crate::session::PERMISSIONS`].
-    pub permission: Option<&'a str>,
-}
-
-/// A note's identity on a server (see [`Client::resolve`]). Equal
-/// identities are the same note.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NoteIdentity {
-    pub server_url: String,
-    /// The name the note is published under: its alias, or its short ID
-    /// when it has none. HedgeDoc 1 exposes no other ID for aliased notes.
-    pub public_id: String,
-    /// When the note was created, as the server reports it. Tells a note
-    /// from a later one that took over a deleted alias.
-    pub created: String,
-}
-
-/// A note's metadata as `/info` reports it. Times are the server's strings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteMetadata {
-    pub title: String,
-    pub description: Option<String>,
-    pub view_count: u64,
-    pub create_time: Option<String>,
-    pub update_time: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryEntry {
-    /// The note's ID as it was visited (alias or long ID).
-    pub id: String,
-    pub title: String,
-    /// Last visit, milliseconds since the Unix epoch.
-    pub time: i64,
-    pub tags: Vec<String>,
-    pub pinned: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RevisionInfo {
-    /// Pass to [`Client::revision`]. Milliseconds since the Unix epoch.
-    pub time: i64,
-    /// Length of the text at that revision.
-    pub length: u64,
 }
 
 /// Stops a [`LiveSession`] from another thread.
@@ -726,7 +556,7 @@ impl LiveSession {
                         ErrorKind::IncompatibleServer,
                         "the server refused the Socket.IO 4 handshake; HedgeDoc 1.10.4 or newer is required",
                     ),
-                    _ => status_error(status, "open the realtime connection"),
+                    _ => crate::api::status_error(status, "open the realtime connection"),
                 })
             }
             Err(HandshakeError::Failure(_)) if self.cancel.is_cancelled() => {
@@ -766,24 +596,4 @@ fn http_error(e: reqwest::Error) -> Error {
     let kind = if e.is_timeout() { ErrorKind::Timeout } else { ErrorKind::Transport };
     // reqwest errors carry the URL, never headers, so no cookie leaks here.
     Error::new(kind, e.to_string())
-}
-
-fn check_status(status: u16, what: &str) -> Result<()> {
-    if (200..300).contains(&status) {
-        Ok(())
-    } else {
-        Err(status_error(status, what))
-    }
-}
-
-fn status_error(status: u16, what: &str) -> Error {
-    let kind = match status {
-        401 => ErrorKind::Unauthorized,
-        403 => ErrorKind::Forbidden,
-        404 => ErrorKind::NotFound,
-        429 => ErrorKind::RateLimited,
-        500..=599 => ErrorKind::Unavailable,
-        _ => ErrorKind::Protocol,
-    };
-    Error::new(kind, format!("could not {what}: HTTP {status}"))
 }

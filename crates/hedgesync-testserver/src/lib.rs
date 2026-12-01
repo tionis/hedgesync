@@ -618,6 +618,19 @@ fn route(req: &Request, shared: &Shared) -> Answer {
             }
             None => text(403, "Forbidden"),
         },
+        ("POST", ["history", id]) => match user {
+            Some(u) => {
+                let pinned = String::from_utf8_lossy(&req.body).contains("pinned=true");
+                match state.history.get_mut(&u).and_then(|h| h.iter_mut().find(|h| h.id == *id)) {
+                    Some(entry) => {
+                        entry.pinned = pinned;
+                        text(200, "")
+                    }
+                    None => text(404, "Not Found"),
+                }
+            }
+            None => text(403, "Forbidden"),
+        },
         ("GET" | "POST", ["new"]) | ("POST", ["new", _]) => {
             let alias = segs.get(1).copied();
             if user.is_none() && !state.config.allow_anonymous {
