@@ -105,9 +105,9 @@
    "defaultServer": "https://md.example.org",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/s",
+     "serverUrl": "https://md.example.org",
      "noteId": "shortid",
-     "url": "https://md.example.org/s/shortid"
+     "url": "https://md.example.org/shortid"
     }
    }
   },
@@ -116,10 +116,94 @@
    "defaultServer": "https://md.example.org",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/abc123",
-     "noteId": "publish",
-     "url": "https://md.example.org/abc123/publish"
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
     }
+   }
+  },
+  {
+   "value": "https://md.example.org/p/shortid",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "shortid",
+     "url": "https://md.example.org/shortid"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/pad/s/my%20note",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org/pad",
+     "noteId": "my note",
+     "url": "https://md.example.org/pad/my%20note"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/abc123/slide?x#y",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/abc123/publish",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/publish",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "publish",
+     "url": "https://md.example.org/publish"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/%E0%A4",
+   "defaultServer": "https://md.example.org",
+   "expected": {
+    "error": "invalid-link-value"
    }
   },
   {
@@ -581,9 +665,9 @@
    "defaultServer": "https://md.example.org/",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/s",
+     "serverUrl": "https://md.example.org",
      "noteId": "shortid",
-     "url": "https://md.example.org/s/shortid"
+     "url": "https://md.example.org/shortid"
     }
    }
   },
@@ -592,10 +676,94 @@
    "defaultServer": "https://md.example.org/",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/abc123",
-     "noteId": "publish",
-     "url": "https://md.example.org/abc123/publish"
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
     }
+   }
+  },
+  {
+   "value": "https://md.example.org/p/shortid",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "shortid",
+     "url": "https://md.example.org/shortid"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/pad/s/my%20note",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org/pad",
+     "noteId": "my note",
+     "url": "https://md.example.org/pad/my%20note"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/abc123/slide?x#y",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/abc123/publish",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/publish",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "publish",
+     "url": "https://md.example.org/publish"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/%E0%A4",
+   "defaultServer": "https://md.example.org/",
+   "expected": {
+    "error": "invalid-link-value"
    }
   },
   {
@@ -1057,9 +1225,9 @@
    "defaultServer": "https://MD.Example.org:443/pad/",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/s",
+     "serverUrl": "https://md.example.org",
      "noteId": "shortid",
-     "url": "https://md.example.org/s/shortid"
+     "url": "https://md.example.org/shortid"
     }
    }
   },
@@ -1068,10 +1236,94 @@
    "defaultServer": "https://MD.Example.org:443/pad/",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/abc123",
-     "noteId": "publish",
-     "url": "https://md.example.org/abc123/publish"
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
     }
+   }
+  },
+  {
+   "value": "https://md.example.org/p/shortid",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "shortid",
+     "url": "https://md.example.org/shortid"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/pad/s/my%20note",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org/pad",
+     "noteId": "my note",
+     "url": "https://md.example.org/pad/my%20note"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/abc123/slide?x#y",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/abc123/publish",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/publish",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "publish",
+     "url": "https://md.example.org/publish"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/%E0%A4",
+   "defaultServer": "https://MD.Example.org:443/pad/",
+   "expected": {
+    "error": "invalid-link-value"
    }
   },
   {
@@ -1533,9 +1785,9 @@
    "defaultServer": "http://localhost:3000",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/s",
+     "serverUrl": "https://md.example.org",
      "noteId": "shortid",
-     "url": "https://md.example.org/s/shortid"
+     "url": "https://md.example.org/shortid"
     }
    }
   },
@@ -1544,10 +1796,94 @@
    "defaultServer": "http://localhost:3000",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/abc123",
-     "noteId": "publish",
-     "url": "https://md.example.org/abc123/publish"
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
     }
+   }
+  },
+  {
+   "value": "https://md.example.org/p/shortid",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "shortid",
+     "url": "https://md.example.org/shortid"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/pad/s/my%20note",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org/pad",
+     "noteId": "my note",
+     "url": "https://md.example.org/pad/my%20note"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/abc123/slide?x#y",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/abc123/publish",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/publish",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "publish",
+     "url": "https://md.example.org/publish"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/%E0%A4",
+   "defaultServer": "http://localhost:3000",
+   "expected": {
+    "error": "invalid-link-value"
    }
   },
   {
@@ -2009,9 +2345,9 @@
    "defaultServer": "",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/s",
+     "serverUrl": "https://md.example.org",
      "noteId": "shortid",
-     "url": "https://md.example.org/s/shortid"
+     "url": "https://md.example.org/shortid"
     }
    }
   },
@@ -2020,10 +2356,94 @@
    "defaultServer": "",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/abc123",
-     "noteId": "publish",
-     "url": "https://md.example.org/abc123/publish"
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
     }
+   }
+  },
+  {
+   "value": "https://md.example.org/p/shortid",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "shortid",
+     "url": "https://md.example.org/shortid"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/pad/s/my%20note",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org/pad",
+     "noteId": "my note",
+     "url": "https://md.example.org/pad/my%20note"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/abc123/slide?x#y",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/abc123/publish",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/publish",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "publish",
+     "url": "https://md.example.org/publish"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/",
+   "defaultServer": "",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/%E0%A4",
+   "defaultServer": "",
+   "expected": {
+    "error": "invalid-link-value"
    }
   },
   {
@@ -2449,9 +2869,9 @@
    "defaultServer": "not a url",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/s",
+     "serverUrl": "https://md.example.org",
      "noteId": "shortid",
-     "url": "https://md.example.org/s/shortid"
+     "url": "https://md.example.org/shortid"
     }
    }
   },
@@ -2460,10 +2880,94 @@
    "defaultServer": "not a url",
    "expected": {
     "ok": {
-     "serverUrl": "https://md.example.org/abc123",
-     "noteId": "publish",
-     "url": "https://md.example.org/abc123/publish"
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
     }
+   }
+  },
+  {
+   "value": "https://md.example.org/p/shortid",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "shortid",
+     "url": "https://md.example.org/shortid"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/pad/s/my%20note",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org/pad",
+     "noteId": "my note",
+     "url": "https://md.example.org/pad/my%20note"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/abc123/slide?x#y",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/abc123/publish",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "abc123",
+     "url": "https://md.example.org/abc123"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/publish",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "publish",
+     "url": "https://md.example.org/publish"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/s/",
+   "defaultServer": "not a url",
+   "expected": {
+    "ok": {
+     "serverUrl": "https://md.example.org",
+     "noteId": "s",
+     "url": "https://md.example.org/s"
+    }
+   }
+  },
+  {
+   "value": "https://md.example.org/%E0%A4",
+   "defaultServer": "not a url",
+   "expected": {
+    "error": "invalid-link-value"
    }
   },
   {

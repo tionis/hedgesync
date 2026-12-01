@@ -7,9 +7,10 @@
 //!   and the CLI agree on which note a vault file is bound to. Checked
 //!   against fixtures generated from the plugin's code
 //!   (`scripts/gen-binding-fixtures.ts`).
-//! - [`parse_note_url`] reads a URL a person pasted, like the hedgesync CLI:
-//!   it also understands published links (`/s/<id>`, `/p/<id>`) and action
-//!   suffixes (`/<id>/publish`, ...).
+//! - [`parse_note_url`] reads a URL a person pasted, like the hedgesync CLI.
+//!
+//! Both understand published links (`/s/<id>`, `/p/<id>`) and action
+//! suffixes (`/<id>/publish`, ...).
 //!
 //! Both are syntax only. Two references to one note under different names
 //! (an alias and the long ID) compare unequal here.
@@ -67,8 +68,9 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, BindingError> {
 ///   with `noteId` or `id` plus optional `serverUrl` or `server` (falling
 ///   back to `default_server`). Fields that aren't strings are ignored.
 ///
-/// Like the plugin, a published link `https://host/s/abc` reads as note
-/// `abc` on server `https://host/s`; use [`parse_note_url`] for pasted links.
+/// A URL is read like [`parse_note_url`] reads one: action suffixes
+/// (`/abc/publish`) and the `/s/`, `/p/` prefixes of published links are
+/// dropped.
 pub fn resolve_binding(value: Option<&Value>, default_server: &str) -> Result<NoteRef, BindingError> {
     match value {
         None | Some(Value::Null) => Err(BindingError::Missing),
@@ -100,16 +102,21 @@ fn reference_from_url(raw: &str) -> Result<NoteRef, BindingError> {
     let Ok(url) = Url::parse(raw) else {
         return invalid(format!("Invalid HedgeDoc URL: {raw}"));
     };
-    let path = url.path().trim_end_matches('/');
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let Some((last, rest)) = segments.split_last() else {
+    let mut segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 2 && NOTE_ACTIONS.contains(segments.last().unwrap()) {
+        segments.pop();
+    }
+    let Some(last) = segments.pop() else {
         return invalid(format!("Could not determine note ID from URL: {raw}"));
     };
     let Some(note_id) = decode_uri_component(last) else {
         return invalid(format!("Invalid HedgeDoc URL: {raw}"));
     };
+    if matches!(segments.last(), Some(&"s" | &"p")) {
+        segments.pop();
+    }
     let origin = url.origin().ascii_serialization();
-    let server = if rest.is_empty() { origin } else { format!("{origin}/{}", rest.join("/")) };
+    let server = if segments.is_empty() { origin } else { format!("{origin}/{}", segments.join("/")) };
     let server_url = normalize_server_url(&server)?;
     Ok(NoteRef { server_url, note_id })
 }
@@ -178,12 +185,11 @@ fn dashes_to_eof(s: &str, at: usize) -> Option<usize> {
 /// `slide`, `download`, `info`, `revision`, `pdf`, `gist`) and the `s`/`p`
 /// prefix of published links; query and fragment are ignored.
 pub fn parse_note_url(raw: &str) -> Result<NoteRef, BindingError> {
-    const SUFFIXES: [&str; 7] = ["publish", "slide", "download", "info", "revision", "pdf", "gist"];
     let Ok(url) = Url::parse(raw.trim()) else {
         return invalid(format!("Invalid URL: {raw}"));
     };
     let mut parts: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 2 && SUFFIXES.contains(parts.last().unwrap()) {
+    if parts.len() >= 2 && NOTE_ACTIONS.contains(parts.last().unwrap()) {
         parts.pop();
     }
     let Some(last) = parts.pop() else {
@@ -203,6 +209,9 @@ pub fn parse_note_url(raw: &str) -> Result<NoteRef, BindingError> {
     };
     Ok(NoteRef { server_url: format!("{}://{host}{base}", url.scheme()), note_id })
 }
+
+/// Action routes HedgeDoc 1 serves under a note (`/{id}/publish`).
+const NOTE_ACTIONS: [&str; 7] = ["publish", "slide", "download", "info", "revision", "pdf", "gist"];
 
 fn is_http_url(s: &str) -> bool {
     let lower = s.get(..8).unwrap_or(s).to_ascii_lowercase();
