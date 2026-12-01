@@ -341,6 +341,41 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The best of `runs` timings of `f`.
+    fn best(runs: usize, f: impl Fn()) -> std::time::Duration {
+        (0..runs)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                f();
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timing: run with --release (CI does)")]
+    fn perf_offsets_and_apply_beat_decoding_chars() {
+        // A keystroke in the middle of ~2 MB of multibyte text. Offsets are
+        // found by counting bytes, which must stay well ahead of decoding
+        // characters (the old way, ~3x slower than this apply in total).
+        let doc = "Some text with ümlauts and 😀 emoji.\n".repeat(50_000);
+        let len = crate::text::utf16_len(&doc);
+        let mut op = TextOperation::new();
+        op.retain(len / 2).insert("x").retain(len - len / 2);
+        let decode = best(10, || {
+            std::hint::black_box(std::hint::black_box(&doc).chars().map(char::len_utf16).sum::<usize>());
+        });
+        let count = best(10, || {
+            std::hint::black_box(crate::text::utf16_len(std::hint::black_box(&doc)));
+        });
+        let apply = best(10, || {
+            std::hint::black_box(op.apply(std::hint::black_box(&doc)).unwrap());
+        });
+        assert!(count * 2 < decode, "counting {count:?}, decoding {decode:?}");
+        assert!(apply < decode, "apply {apply:?}, one decoding pass {decode:?}");
+    }
+
     fn op(v: Value) -> TextOperation {
         TextOperation::from_json(&v).unwrap()
     }

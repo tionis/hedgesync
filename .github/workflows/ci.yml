@@ -106,6 +106,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: Timing tests (release build)
+        run: cargo test --release -p hedgesync-core --locked --lib perf_ -- --include-ignored
+
       - name: The core builds without the blocking client
         run: cargo build -p hedgesync-core --no-default-features --locked
 
