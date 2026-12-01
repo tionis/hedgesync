@@ -142,11 +142,8 @@ fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Edit>> {
         let mut k = -d;
         while k <= d {
             let idx = |k: isize| (offset + k) as usize;
-            let mut x = if k == -d || (k != d && v[idx(k - 1)] < v[idx(k + 1)]) {
-                v[idx(k + 1)]
-            } else {
-                v[idx(k - 1)] + 1
-            };
+            let mut x =
+                if k == -d || (k != d && v[idx(k - 1)] < v[idx(k + 1)]) { v[idx(k + 1)] } else { v[idx(k - 1)] + 1 };
             let mut y = x - k;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 x += 1;
@@ -222,7 +219,8 @@ mod tests {
         let op = diff("keep\nold line\nkeep\n", "keep\nnew line\nkeep\n");
         // Only "old" -> "new" changes; " line" and the newlines are retained.
         assert_eq!(op.apply("keep\nold line\nkeep\n").unwrap(), "keep\nnew line\nkeep\n");
-        let deleted: usize = op.ops().iter().map(|o| if let crate::operation::Op::Delete(n) = o { *n } else { 0 }).sum();
+        let deleted: usize =
+            op.ops().iter().map(|o| if let crate::operation::Op::Delete(n) = o { *n } else { 0 }).sum();
         assert!(deleted <= 3, "{:?}", op.ops());
     }
 

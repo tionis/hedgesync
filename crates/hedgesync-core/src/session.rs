@@ -142,17 +142,25 @@ pub enum Resync {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The document loaded; the session takes edits. [`Session::text`] is current.
-    Ready { revision: u64 },
+    Ready {
+        revision: u64,
+    },
     /// Someone else edited; `operation` applies to the text before it.
     /// [`Session::text`] is the text after.
-    Remote { client_id: Option<String>, operation: TextOperation },
+    Remote {
+        client_id: Option<String>,
+        operation: TextOperation,
+    },
     /// Reconnected and caught up.
     Resynced(Resync),
     /// Every local edit has been acknowledged.
     Synchronized,
     NoteInfo(NoteInfo),
     /// The connection dropped; a reconnect is scheduled.
-    Disconnected { error: Error, retry_at: Timestamp },
+    Disconnected {
+        error: Error,
+        retry_at: Timestamp,
+    },
     /// The note was deleted (by this session or another). A
     /// [`Event::Stopped`] with [`ErrorKind::NotFound`] follows.
     Deleted,
@@ -170,11 +178,15 @@ enum Ot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Conn {
     /// Waiting for the IO layer to open the socket, or for the document.
-    Opening { deadline: Timestamp },
+    Opening {
+        deadline: Timestamp,
+    },
     /// Document loaded.
     Live,
     /// Disconnected; reconnect at `until`.
-    Waiting { until: Timestamp },
+    Waiting {
+        until: Timestamp,
+    },
     Stopped,
 }
 
@@ -355,10 +367,8 @@ impl Session {
                 self.actions.push_back(Action::Connect);
             }
             Conn::Opening { deadline } if deadline <= now => {
-                return self.connection_lost(
-                    Error::new(ErrorKind::Timeout, "timed out waiting for the document"),
-                    true,
-                );
+                return self
+                    .connection_lost(Error::new(ErrorKind::Timeout, "timed out waiting for the document"), true);
             }
             _ => {}
         }
@@ -414,7 +424,10 @@ impl Session {
             return Err(Error::new(ErrorKind::Transport, format!("not connected; cannot {what}")));
         }
         if !self.config.signed_in {
-            return Err(Error::new(ErrorKind::Unauthorized, format!("only the note's owner can {what}; sign in first")));
+            return Err(Error::new(
+                ErrorKind::Unauthorized,
+                format!("only the note's owner can {what}; sign in first"),
+            ));
         }
         if self.info.owner.is_none() {
             return Err(Error::new(
@@ -491,10 +504,9 @@ impl Session {
 
     fn check_size(&self, text: &str) -> Result<()> {
         match self.config.max_note_len {
-            Some(max) if utf16_len(text) > max => Err(Error::new(
-                ErrorKind::TooLarge,
-                format!("the note is longer than the limit of {max} characters"),
-            )),
+            Some(max) if utf16_len(text) > max => {
+                Err(Error::new(ErrorKind::TooLarge, format!("the note is longer than the limit of {max} characters")))
+            }
             _ => Ok(()),
         }
     }

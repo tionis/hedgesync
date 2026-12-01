@@ -14,7 +14,8 @@ fn client(server: &TestServer, cookie: Option<&str>) -> Client {
     let mut config = ClientConfig::new(server.url());
     config.cookie = cookie.map(str::to_owned);
     config.ack_timeout = Duration::from_millis(800);
-    config.reconnect = Some(Backoff { initial: Duration::from_millis(50), max: Duration::from_millis(200), max_attempts: Some(5) });
+    config.reconnect =
+        Some(Backoff { initial: Duration::from_millis(50), max: Duration::from_millis(200), max_attempts: Some(5) });
     Client::new(config).unwrap()
 }
 

@@ -200,8 +200,7 @@ impl TextOperation {
                 (Some(Op::Insert(s)), Some(Op::Retain(y))) => {
                     let len = utf16_len(&s);
                     let m = len.min(y);
-                    let (head, tail) =
-                        split_at_utf16(&s, m).ok_or_else(|| OtError("compose: split pair".into()))?;
+                    let (head, tail) = split_at_utf16(&s, m).ok_or_else(|| OtError("compose: split pair".into()))?;
                     out.insert(head);
                     op1 = if len > m { Some(Op::Insert(tail.to_owned())) } else { a.next() };
                     op2 = if y > m { Some(Op::Retain(y - m)) } else { b.next() };

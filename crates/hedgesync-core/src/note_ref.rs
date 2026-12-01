@@ -161,8 +161,8 @@ fn frontmatter_end(s: &str) -> Option<usize> {
     let after_open = line_end(s, 0)?;
     // The closing line starts right after the opening line or after any
     // later newline; the first one that matches wins (lazy match).
-    let starts = std::iter::once(after_open)
-        .chain(s[after_open..].match_indices('\n').map(|(i, _)| after_open + i + 1));
+    let starts =
+        std::iter::once(after_open).chain(s[after_open..].match_indices('\n').map(|(i, _)| after_open + i + 1));
     starts.into_iter().find_map(|start| line_end(s, start).or_else(|| dashes_to_eof(s, start)))
 }
 
@@ -262,10 +262,10 @@ mod tests {
     fn parses_pasted_urls() {
         let r = |u: &str| parse_note_url(u).unwrap();
         assert_eq!(r("https://md.example/abc").url(), "https://md.example/abc");
-        assert_eq!(r("https://md.example/pad/abc/publish?x#y"), NoteRef {
-            server_url: "https://md.example/pad".into(),
-            note_id: "abc".into()
-        });
+        assert_eq!(
+            r("https://md.example/pad/abc/publish?x#y"),
+            NoteRef { server_url: "https://md.example/pad".into(), note_id: "abc".into() }
+        );
         assert_eq!(r("https://md.example/s/short").server_url, "https://md.example");
         assert_eq!(r("http://localhost:3000/my%20note").note_id, "my note");
         assert!(parse_note_url("https://md.example/").is_err());

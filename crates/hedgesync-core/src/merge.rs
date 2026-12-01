@@ -72,8 +72,7 @@ pub fn merge_with(base: &str, local: &str, current: &str, unit: Granularity) -> 
         changed_ranges(op).into_iter().map(|r| widen(base, to_bytes(base, r), unit)).collect()
     };
     let conflicts = overlaps(&side(&mine), &side(&theirs), unit);
-    let conflicts_utf16 =
-        conflicts.iter().map(|r| utf16_len(&base[..r.start])..utf16_len(&base[..r.end])).collect();
+    let conflicts_utf16 = conflicts.iter().map(|r| utf16_len(&base[..r.start])..utf16_len(&base[..r.end])).collect();
     Ok(Merge { operation, text, merged_others, conflicts, conflicts_utf16 })
 }
 
@@ -115,8 +114,7 @@ fn widen(base: &str, r: Range<usize>, unit: Granularity) -> Range<usize> {
                 .take_while(|(_, c)| is_word(*c))
                 .last()
                 .map_or(r.start, |(i, _)| i);
-            let end = r.end
-                + base[r.end..].chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum::<usize>();
+            let end = r.end + base[r.end..].chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum::<usize>();
             start..end
         }
         Granularity::Line => {

@@ -77,7 +77,10 @@ impl Client {
         let text = resp.text().map_err(http_error)?;
         if let Some(max) = self.config.max_note_len {
             if crate::text::utf16_len(&text) > max {
-                return Err(Error::new(ErrorKind::TooLarge, format!("the note is longer than the limit of {max} characters")));
+                return Err(Error::new(
+                    ErrorKind::TooLarge,
+                    format!("the note is longer than the limit of {max} characters"),
+                ));
             }
         }
         Ok(text)
@@ -96,13 +99,15 @@ impl Client {
         let status = resp.status().as_u16();
         if !(300..400).contains(&status) {
             check_status(status, what)?;
-            return Err(Error::new(ErrorKind::Protocol, format!("could not {what}: expected a redirect, got HTTP {status}")));
+            return Err(Error::new(
+                ErrorKind::Protocol,
+                format!("could not {what}: expected a redirect, got HTTP {status}"),
+            ));
         }
-        let location = resp
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| Error::new(ErrorKind::Protocol, format!("could not {what}: redirect without a location")))?;
+        let location =
+            resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).ok_or_else(|| {
+                Error::new(ErrorKind::Protocol, format!("could not {what}: redirect without a location"))
+            })?;
         let base = url::Url::parse(&format!("{}/", self.config.server_url))
             .map_err(|e| Error::new(ErrorKind::Protocol, format!("bad server URL: {e}")))?;
         let target = base
@@ -111,7 +116,10 @@ impl Client {
         if target.origin() != base.origin() {
             return Err(Error::new(
                 ErrorKind::Protocol,
-                format!("could not {what}: the server redirected to another site ({})", target.origin().ascii_serialization()),
+                format!(
+                    "could not {what}: the server redirected to another site ({})",
+                    target.origin().ascii_serialization()
+                ),
             ));
         }
         Ok(target)
@@ -119,10 +127,8 @@ impl Client {
 
     /// A note's current text, over HTTP.
     pub fn download(&self, note_id: &str) -> Result<String> {
-        let resp = self
-            .request(reqwest::Method::GET, &Self::note_path(note_id, "/download"))
-            .send()
-            .map_err(http_error)?;
+        let resp =
+            self.request(reqwest::Method::GET, &Self::note_path(note_id, "/download")).send().map_err(http_error)?;
         self.text(resp, "download the note")
     }
 
@@ -161,10 +167,8 @@ impl Client {
     /// `NotFound` when no note has this name, `Forbidden` when it exists but
     /// this session may not see it.
     pub fn resolve(&self, note_id: &str) -> Result<NoteIdentity> {
-        let resp = self
-            .request(reqwest::Method::GET, &Self::note_path(note_id, "/publish"))
-            .send()
-            .map_err(http_error)?;
+        let resp =
+            self.request(reqwest::Method::GET, &Self::note_path(note_id, "/publish")).send().map_err(http_error)?;
         let target = self.redirect_target(&resp, "look up the note")?;
         let server_path = url::Url::parse(&self.config.server_url).map(|u| u.path().trim_end_matches('/').to_owned());
         let published = server_path
@@ -187,10 +191,7 @@ impl Client {
     /// The note's metadata from HTTP (`/info`). Permission and owner are
     /// only known over the realtime connection ([`LiveSession::note_info`]).
     pub fn info(&self, note_id: &str) -> Result<NoteMetadata> {
-        let resp = self
-            .request(reqwest::Method::GET, &Self::note_path(note_id, "/info"))
-            .send()
-            .map_err(http_error)?;
+        let resp = self.request(reqwest::Method::GET, &Self::note_path(note_id, "/info")).send().map_err(http_error)?;
         let v = self.json(resp, "read the note's metadata")?;
         let s = |k: &str| v[k].as_str().map(str::to_owned);
         Ok(NoteMetadata {
@@ -230,16 +231,17 @@ impl Client {
 
     /// Saved revisions of a note, oldest first as the server lists them.
     pub fn revisions(&self, note_id: &str) -> Result<Vec<RevisionInfo>> {
-        let resp = self
-            .request(reqwest::Method::GET, &Self::note_path(note_id, "/revision"))
-            .send()
-            .map_err(http_error)?;
+        let resp =
+            self.request(reqwest::Method::GET, &Self::note_path(note_id, "/revision")).send().map_err(http_error)?;
         let v = self.json(resp, "list revisions")?;
         Ok(v["revision"]
             .as_array()
             .map(|a| {
                 a.iter()
-                    .map(|r| RevisionInfo { time: r["time"].as_i64().unwrap_or(0), length: r["length"].as_u64().unwrap_or(0) })
+                    .map(|r| RevisionInfo {
+                        time: r["time"].as_i64().unwrap_or(0),
+                        length: r["length"].as_u64().unwrap_or(0),
+                    })
                     .collect()
             })
             .unwrap_or_default())
@@ -303,14 +305,8 @@ impl Client {
         config.max_note_len = self.config.max_note_len;
         let origin = Instant::now();
         let session = Session::new(config, Timestamp::from_millis(0));
-        let mut live = LiveSession {
-            session,
-            ws: None,
-            cookie,
-            origin,
-            connect_timeout: self.config.connect_timeout,
-            cancel,
-        };
+        let mut live =
+            LiveSession { session, ws: None, cookie, origin, connect_timeout: self.config.connect_timeout, cancel };
         loop {
             match live.next_event(None)? {
                 Some(Event::Ready { .. }) => return Ok(live),
@@ -716,9 +712,7 @@ impl LiveSession {
             Err(HandshakeError::Failure(e)) => {
                 Err(Error::new(ErrorKind::Transport, format!("websocket handshake failed: {e}")))
             }
-            Err(HandshakeError::Interrupted(_)) => {
-                Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out"))
-            }
+            Err(HandshakeError::Interrupted(_)) => Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out")),
         }
     }
 }

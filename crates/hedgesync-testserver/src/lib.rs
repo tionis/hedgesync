@@ -459,7 +459,8 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
     let mut req = httparse::Request::new(&mut headers);
     req.parse(&buf).ok();
     let target = req.path.unwrap_or("/").to_owned();
-    let (path, query) = target.split_once('?').map_or((target.clone(), String::new()), |(p, q)| (p.to_owned(), q.to_owned()));
+    let (path, query) =
+        target.split_once('?').map_or((target.clone(), String::new()), |(p, q)| (p.to_owned(), q.to_owned()));
     let headers: HashMap<String, String> = req
         .headers
         .iter()
@@ -607,9 +608,13 @@ fn route(req: &Request, shared: &Shared) -> Answer {
             }
             let published = note.alias.clone().unwrap_or_else(|| note.short_id.clone());
             match (*action, rest) {
-                ("publish", []) => redirect(format!("/s/{}", hedgesync_core::note_ref::encode_uri_component(&published))),
+                ("publish", []) => {
+                    redirect(format!("/s/{}", hedgesync_core::note_ref::encode_uri_component(&published)))
+                }
                 ("slide", []) => redirect(format!("/p/{}", hedgesync_core::note_ref::encode_uri_component(&published))),
-                ("download", []) => (200, vec![("content-type", "text/markdown; charset=UTF-8".into())], note.text.clone().into_bytes()),
+                ("download", []) => {
+                    (200, vec![("content-type", "text/markdown; charset=UTF-8".into())], note.text.clone().into_bytes())
+                }
                 ("info", []) => json_answer(json!({
                     "title": note.title(), "description": null, "viewcount": note.view_count,
                     "createtime": note.created, "updatetime": note.updated,
@@ -631,19 +636,20 @@ fn route(req: &Request, shared: &Shared) -> Answer {
 // ---- Realtime ----
 
 fn realtime(mut stream: TcpStream, req: Request, shared: &Shared) -> std::io::Result<()> {
-    let query: HashMap<String, String> = req
-        .query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .map(|(k, v)| (k.to_owned(), decode(v)))
-        .collect();
+    let query: HashMap<String, String> =
+        req.query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), decode(v))).collect();
     let upgrade = req.headers.get("upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     if !upgrade || query.get("EIO").map(String::as_str) != Some("4") {
         return respond(&mut stream, 400, &[], b"{\"code\":5,\"message\":\"Unsupported protocol version\"}");
     }
     let key = req.headers.get("sec-websocket-key").cloned().unwrap_or_default();
     let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
-    respond(&mut stream, 101, &[("upgrade", "websocket"), ("connection", "Upgrade"), ("sec-websocket-accept", &accept)], b"")?;
+    respond(
+        &mut stream,
+        101,
+        &[("upgrade", "websocket"), ("connection", "Upgrade"), ("sec-websocket-accept", &accept)],
+        b"",
+    )?;
     stream.set_read_timeout(Some(Duration::from_millis(20)))?;
     let mut ws = WebSocket::from_raw_socket(stream, Role::Server, None);
 
@@ -654,7 +660,8 @@ fn realtime(mut stream: TcpStream, req: Request, shared: &Shared) -> std::io::Re
         let user = state.user(req.headers.get("cookie").map(String::as_str));
         (sid, user, query.get("noteId").cloned().unwrap_or_default())
     };
-    let open = json!({ "sid": sid, "upgrades": [], "pingInterval": 25000, "pingTimeout": 20000, "maxPayload": 1_000_000 });
+    let open =
+        json!({ "sid": sid, "upgrades": [], "pingInterval": 25000, "pingTimeout": 20000, "maxPayload": 1_000_000 });
     ws.send(Message::text(format!("0{open}"))).ok();
 
     let (tx, rx) = channel();
@@ -774,7 +781,8 @@ fn on_event(state: &mut State, sid: &str, user: Option<&str>, name: &str, args: 
             note.text = text;
             note.operations.push(op.clone());
             let revision = note.operations.len();
-            let frame = socketio::event("operation", &[Value::from(sid), Value::from(revision), op.to_json(), Value::Null]);
+            let frame =
+                socketio::event("operation", &[Value::from(sid), Value::from(revision), op.to_json(), Value::Null]);
             state.broadcast(i, Some(sid), &frame);
             if fault == Some(Fault::DisconnectAfterApply) {
                 return false;
@@ -784,8 +792,13 @@ fn on_event(state: &mut State, sid: &str, user: Option<&str>, name: &str, args: 
         "get_operations" => {
             let base = args.first().and_then(Value::as_u64).unwrap_or(0) as usize;
             let head = args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
-            let ops: Vec<Value> =
-                state.notes[i].operations.get(base..head).unwrap_or_default().iter().map(TextOperation::to_json).collect();
+            let ops: Vec<Value> = state.notes[i]
+                .operations
+                .get(base..head)
+                .unwrap_or_default()
+                .iter()
+                .map(TextOperation::to_json)
+                .collect();
             let _ = tx.send(Out::Frame(socketio::event("operations", &[Value::from(head), Value::Array(ops)])));
         }
         "permission" => {

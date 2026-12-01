@@ -7,7 +7,10 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Packet {
     /// Engine.IO open: the server's ping interval and timeout (ms).
-    Open { ping_interval: u64, ping_timeout: u64 },
+    Open {
+        ping_interval: u64,
+        ping_timeout: u64,
+    },
     /// Engine.IO close.
     Close,
     Ping,
@@ -129,14 +132,8 @@ mod tests {
         );
         assert_eq!(decode("2").unwrap(), Packet::Ping);
         assert_eq!(decode(r#"40{"sid":"y"}"#).unwrap(), Packet::Connected);
-        assert_eq!(
-            decode(r#"42["ack",3]"#).unwrap(),
-            Packet::Event("ack".into(), vec![json!(3)])
-        );
-        assert_eq!(
-            decode(r#"44{"message":"AUTH failed"}"#).unwrap(),
-            Packet::ConnectError("AUTH failed".into())
-        );
+        assert_eq!(decode(r#"42["ack",3]"#).unwrap(), Packet::Event("ack".into(), vec![json!(3)]));
+        assert_eq!(decode(r#"44{"message":"AUTH failed"}"#).unwrap(), Packet::ConnectError("AUTH failed".into()));
     }
 
     #[test]

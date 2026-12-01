@@ -27,9 +27,7 @@ fn create_download_and_resolve() {
 fn create_with_alias_and_permission() {
     let server = server!({});
     let client = server.client(OWNER);
-    let note = client
-        .create(&CreateNote { text: "x", alias: Some("my note"), permission: Some("private") })
-        .unwrap();
+    let note = client.create(&CreateNote { text: "x", alias: Some("my note"), permission: Some("private") }).unwrap();
     assert_eq!(note.note_id, "my note");
     assert_eq!(note.url(), format!("{}/my%20note", server.url));
     // Private now: the owner sees it, an anonymous session may not.

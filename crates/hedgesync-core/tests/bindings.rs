@@ -22,7 +22,9 @@ fn bindings_match_the_plugin() {
         let ok = match (&case["expected"]["ok"], &got) {
             _ if blank => got == Err(BindingError::Missing),
             (Value::Object(e), Ok(r)) => {
-                e["serverUrl"] == r.server_url.as_str() && e["noteId"] == r.note_id.as_str() && e["url"] == r.url().as_str()
+                e["serverUrl"] == r.server_url.as_str()
+                    && e["noteId"] == r.note_id.as_str()
+                    && e["url"] == r.url().as_str()
             }
             (Value::Null, Err(_)) => true,
             _ => false,
