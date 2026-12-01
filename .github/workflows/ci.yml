@@ -80,6 +80,51 @@ jobs:
           grep -q "^## $version " CHANGELOG.md \
             || { echo "::error::CHANGELOG.md has no '## $version (date)' section"; exit 1; }
 
+  rust:
+    name: Rust (core, test server, WASM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      # The core's live and HTTP tests run against the TypeScript stand-in server.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: The core builds without the blocking client
+        run: cargo build -p hedgesync-core --no-default-features --locked
+
+      # The CLI must match the wasm-bindgen version in Cargo.lock.
+      - name: Install wasm-bindgen
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
+          echo "wasm-bindgen $version"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: WASM build, tested in Node
+        run: |
+          crates/hedgesync-wasm/build.sh
+          node --test crates/hedgesync-wasm/js/
+
   test-other-os:
     name: Unit tests (${{ matrix.os }})
     strategy:

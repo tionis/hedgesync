@@ -12,6 +12,19 @@
 - Library: `ghostTypist` takes a `speak` function deciding what the ghost
   says and where (`ghostAgent()` for an agent, `cannedGhost()` for fixed
   messages), plus `settleMs` (haunt when a victim pauses) and `linger`.
+- Rust: a Cargo workspace (`crates/`, MIT OR Apache-2.0), the start of a
+  move to Rust. The TypeScript CLI and library are unchanged.
+  - `hedgesync-core`: the live editing session (ot.js operations, reconnects
+    that resend, acknowledge or rebase unconfirmed edits, three-way merge with
+    conflict ranges), HedgeDoc's HTTP operations, note links and frontmatter
+    bindings (read exactly as the Obsidian plugin reads them), and the session
+    cookie store. The session needs no async runtime: a blocking client runs
+    it on a socket, and a host can drive it from anything else.
+  - `hedgesync-wasm`: the session for JavaScript hosts, such as Obsidian.
+  - `hedgesync-testserver`: an in-process HedgeDoc 1 stand-in with fault
+    hooks, for tests.
+- `docs/cookie-store.md` documents the file `login --save` writes, so other
+  programs can reuse a login.
 
 ## 2.7.0 (2026-11-17)
 
