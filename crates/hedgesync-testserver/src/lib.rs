@@ -364,19 +364,39 @@ impl TestServer {
     /// connected session as a remote operation.
     pub fn edit(&self, name: &str, new_text: &str) {
         let i = self.index(name);
-        let mut state = self.state();
-        let op = diff(&state.notes[i].text, new_text);
-        if op.is_noop() {
-            return;
+        let op = diff(&self.state().notes[i].text, new_text);
+        if !op.is_noop() {
+            self.push_operation(i, op);
         }
+    }
+
+    /// Like [`TestServer::edit`], with the exact operation, built on an
+    /// empty one: `server.edit_with("n", |op| op.insert("a").retain(3))`.
+    pub fn edit_with(&self, name: &str, build: impl FnOnce(&mut TextOperation) -> &mut TextOperation) {
+        let i = self.index(name);
+        let mut op = TextOperation::new();
+        build(&mut op);
+        self.push_operation(i, op);
+    }
+
+    fn push_operation(&self, i: usize, op: TextOperation) {
+        let mut state = self.state();
         let note = &mut state.notes[i];
-        note.text = op.apply(&note.text).unwrap();
+        note.text = op.apply(&note.text).expect("the operation fits the note");
         note.operations.push(op.clone());
         let frame = socketio::event(
             "operation",
             &[Value::from("injected"), Value::from(note.operations.len()), op.to_json(), Value::Null],
         );
         state.broadcast(i, None, &frame);
+    }
+
+    /// Forget the note's edit history, as HedgeDoc does when the last
+    /// session leaves a note: revisions count from 0 again and
+    /// `get_operations` no longer returns the earlier edits.
+    pub fn forget_history(&self, name: &str) {
+        let i = self.index(name);
+        self.state().notes[i].operations.clear();
     }
 
     /// Drop every edit sent to the note without an answer, as HedgeDoc does

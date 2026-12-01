@@ -130,10 +130,17 @@ pub enum Resync {
     /// Nothing was pending; took the server's text.
     Reset,
     /// The server had applied our pending edit before the connection dropped.
+    /// Edits others made meanwhile arrive as [`Event::Remote`] first.
     Acked,
-    /// The server hadn't seen it; sent it again.
+    /// The server hadn't seen our pending edit; it was sent again, transformed
+    /// against the edits others made meanwhile (which arrive as
+    /// [`Event::Remote`] first).
     Resent,
-    /// Others edited meanwhile; our pending edit was rebased onto their text.
+    /// The server no longer had the edits made meanwhile (HedgeDoc 1 keeps
+    /// them only while someone has the note open), so our pending edit was
+    /// rebased onto a diff of the old and new text. A diff can misplace
+    /// edits in repeated text, and can't tell whether the server applied our
+    /// edit before restarting the note's history.
     Rebased,
     /// The server asked to discard pending edits.
     Discarded,
@@ -190,6 +197,17 @@ enum Conn {
     Stopped,
 }
 
+/// Waiting for the edits made while we were disconnected (`get_operations`).
+#[derive(Debug, Clone)]
+struct CatchUp {
+    /// The reconnect's document and revision.
+    revision: u64,
+    doc: String,
+    deadline: Timestamp,
+    /// Operations and acks that arrived meanwhile, handled after catching up.
+    queued: Vec<(String, Vec<Value>)>,
+}
+
 pub struct Session {
     config: SessionConfig,
     now: Timestamp,
@@ -201,6 +219,7 @@ pub struct Session {
     ping_deadline: Option<Timestamp>,
     refresh_deadline: Option<Timestamp>,
     ack_deadline: Option<Timestamp>,
+    catch_up: Option<CatchUp>,
     // Document state.
     text: String,
     server_text: String,
@@ -226,6 +245,7 @@ impl Session {
             ping_deadline: None,
             refresh_deadline: None,
             ack_deadline: None,
+            catch_up: None,
             text: String::new(),
             server_text: String::new(),
             revision: 0,
@@ -261,7 +281,8 @@ impl Session {
         if self.conn == Conn::Stopped {
             return None;
         }
-        [conn, self.ping_deadline, self.refresh_deadline, self.ack_deadline].into_iter().flatten().min()
+        let catch_up = self.catch_up.as_ref().map(|c| c.deadline);
+        [conn, self.ping_deadline, self.refresh_deadline, self.ack_deadline, catch_up].into_iter().flatten().min()
     }
 
     /// The document as this client sees it, local edits included.
@@ -371,6 +392,12 @@ impl Session {
                     .connection_lost(Error::new(ErrorKind::Timeout, "timed out waiting for the document"), true);
             }
             _ => {}
+        }
+        if self.catch_up.as_ref().is_some_and(|c| c.deadline <= now) {
+            tracing::debug!("no answer to get_operations; rebasing by diff");
+            if let Err(e) = self.finish_catch_up(None) {
+                return self.desync(e);
+            }
         }
         if self.ack_deadline.is_some_and(|d| d <= now) {
             let permission = &self.info.permission;
@@ -512,6 +539,12 @@ impl Session {
     }
 
     fn handle_event(&mut self, name: &str, args: Vec<Value>) -> Result<(), OtError> {
+        if let Some(c) = &mut self.catch_up {
+            if matches!(name, "operation" | "ack") {
+                c.queued.push((name.to_owned(), args));
+                return Ok(());
+            }
+        }
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
         match name {
             "doc" => {
@@ -532,8 +565,7 @@ impl Session {
                     self.server_text = text;
                     self.revision = revision;
                     self.refresh_deadline = Some(self.now.after(self.config.refresh_wait));
-                } else {
-                    let outcome = self.reconnected(revision, text, force)?;
+                } else if let Some(outcome) = self.reconnected(revision, text, force)? {
                     self.events.push_back(Event::Resynced(outcome));
                 }
             }
@@ -571,6 +603,15 @@ impl Session {
                 let revision = arg(0).as_u64().ok_or_else(|| OtError("ack without a revision".into()))?;
                 self.server_ack(revision)?;
             }
+            "operations" if self.catch_up.is_some() => {
+                let head = arg(0).as_u64();
+                let operations = arg(1);
+                let operations = match operations.as_array() {
+                    Some(ops) if head == self.catch_up.as_ref().map(|c| c.revision) => Some(ops.clone()),
+                    _ => None,
+                };
+                self.finish_catch_up(operations)?;
+            }
             "operation" if self.ever_loaded => {
                 let client_id = arg(0).as_str().map(str::to_owned);
                 let revision = arg(1).as_u64().ok_or_else(|| OtError("operation without a revision".into()))?;
@@ -590,7 +631,7 @@ impl Session {
     }
 
     fn send_operation(&mut self, operation: &TextOperation) {
-        if self.conn != Conn::Live {
+        if self.conn != Conn::Live || self.catch_up.is_some() {
             return; // Sent again (or rebased) after the reconnect.
         }
         let frame = socketio::event("operation", &[Value::from(self.revision), operation.to_json(), Value::Null]);
@@ -657,6 +698,11 @@ impl Session {
         if revision != self.revision + 1 {
             return Err(OtError(format!("ack for revision {revision}, expected {}", self.revision + 1)));
         }
+        self.ack_outstanding(revision)
+    }
+
+    /// The server applied our outstanding edit as `revision`.
+    fn ack_outstanding(&mut self, revision: u64) -> Result<(), OtError> {
         let outstanding = match &self.ot {
             Ot::Synced => return Err(OtError("ack without a pending edit".into())),
             Ot::Awaiting(o) | Ot::Buffered(o, _) => o.clone(),
@@ -675,33 +721,126 @@ impl Session {
     }
 
     /// A fresh `doc` after a reconnect: reconcile pending local edits.
-    fn reconnected(&mut self, revision: u64, doc: String, force: bool) -> Result<Resync, OtError> {
+    /// `None` while the edits made meanwhile are being fetched.
+    fn reconnected(&mut self, revision: u64, doc: String, force: bool) -> Result<Option<Resync>, OtError> {
         self.ack_deadline = None;
-        let (outstanding, pending) = match &self.ot {
-            Ot::Synced => (None, None),
-            Ot::Awaiting(o) => (Some(o.clone()), Some(o.clone())),
-            Ot::Buffered(o, b) => (Some(o.clone()), Some(o.compose(b)?)),
-        };
-        let Some(pending) = pending.filter(|p| !p.is_noop()) else {
+        self.catch_up = None;
+        if self.pending()?.is_none() {
             self.reset(revision, doc);
-            return Ok(Resync::Reset);
-        };
+            return Ok(Some(Resync::Reset));
+        }
         if force {
             self.reset(revision, doc);
-            return Ok(Resync::Discarded);
+            return Ok(Some(Resync::Discarded));
         }
-        if let Some(o) = &outstanding {
-            if revision == self.revision + 1 && o.apply(&self.server_text).ok().as_deref() == Some(doc.as_str()) {
-                self.server_ack(revision)?;
-                return Ok(Resync::Acked);
+        let outstanding = match &self.ot {
+            Ot::Awaiting(o) | Ot::Buffered(o, _) => o.clone(),
+            Ot::Synced => unreachable!("pending edits without an outstanding one"),
+        };
+        // Nothing else changed: the server either has our edit or not.
+        if outstanding.apply(&self.server_text).ok().as_deref() == Some(doc.as_str()) {
+            self.ack_outstanding(revision)?;
+            return Ok(Some(Resync::Acked));
+        }
+        if doc == self.server_text {
+            self.revision = revision;
+            self.send_operation(&outstanding);
+            return Ok(Some(Resync::Resent));
+        }
+        // Others edited: fetch what they did, if the server still has it.
+        if revision > self.revision {
+            let base = self.revision;
+            self.actions.push_back(Action::Send(socketio::event(
+                "get_operations",
+                &[Value::from(base), Value::from(revision)],
+            )));
+            self.catch_up =
+                Some(CatchUp { revision, doc, deadline: self.now.after(self.config.ack_timeout), queued: Vec::new() });
+            return Ok(None);
+        }
+        self.rebase(revision, doc)?;
+        Ok(Some(Resync::Rebased))
+    }
+
+    /// Outstanding and buffered local edits composed; `None` if there are none.
+    fn pending(&self) -> Result<Option<TextOperation>, OtError> {
+        let pending = match &self.ot {
+            Ot::Synced => None,
+            Ot::Awaiting(o) => Some(o.clone()),
+            Ot::Buffered(o, b) => Some(o.compose(b)?),
+        };
+        Ok(pending.filter(|p| !p.is_noop()))
+    }
+
+    /// The server's answer to `get_operations` (`None`: no usable answer).
+    /// Replays the missed edits as if they had arrived live, recognizing our
+    /// own outstanding edit among them; falls back to a diff rebase when the
+    /// history doesn't lead to the reconnect's document, which happens when
+    /// the server restarted the note's history.
+    fn finish_catch_up(&mut self, operations: Option<Vec<Value>>) -> Result<(), OtError> {
+        let Some(catch_up) = self.catch_up.as_mut() else { return Ok(()) };
+        let queued = std::mem::take(&mut catch_up.queued);
+        let (revision, doc) = (catch_up.revision, catch_up.doc.clone());
+        let saved = (self.text.clone(), self.server_text.clone(), self.revision, self.ot.clone(), self.events.len());
+        let replayed = operations.ok_or_else(|| OtError("no history".into())).and_then(|ops| self.replay(&ops));
+        self.catch_up = None;
+        if self.is_stopped() {
+            return Ok(());
+        }
+        let outcome = match replayed {
+            Ok(acked) if self.server_text == doc && self.revision == revision => {
+                match &self.ot {
+                    Ot::Awaiting(o) | Ot::Buffered(o, _) => {
+                        let o = o.clone();
+                        self.send_operation(&o);
+                    }
+                    Ot::Synced => {}
+                }
+                if acked {
+                    Resync::Acked
+                } else {
+                    Resync::Resent
+                }
             }
-            if revision == self.revision && doc == self.server_text {
-                let o = o.clone();
-                self.send_operation(&o);
-                return Ok(Resync::Resent);
+            _ => {
+                (self.text, self.server_text, self.revision, self.ot) = (saved.0, saved.1, saved.2, saved.3);
+                self.events.truncate(saved.4);
+                self.rebase(revision, doc)?;
+                Resync::Rebased
+            }
+        };
+        self.events.push_back(Event::Resynced(outcome));
+        for (name, args) in queued {
+            self.handle_event(&name, args)?;
+        }
+        Ok(())
+    }
+
+    /// Apply missed server operations, starting at `self.revision`; true if
+    /// one of them was our outstanding edit.
+    fn replay(&mut self, operations: &[Value]) -> Result<bool, OtError> {
+        let mut acked = false;
+        for raw in operations {
+            let op = TextOperation::from_json(raw)?;
+            let revision = self.revision + 1;
+            let ours = matches!(&self.ot, Ot::Awaiting(o) | Ot::Buffered(o, _) if *o == op);
+            if ours && !acked {
+                acked = true;
+                self.ack_outstanding(revision)?;
+            } else {
+                self.apply_server(revision, op, None)?;
+            }
+            if self.is_stopped() {
+                break;
             }
         }
-        // Others edited while we were away: rebase pending edits onto their text.
+        Ok(acked)
+    }
+
+    /// Rebase pending edits onto `doc` by diffing it with the last server
+    /// text we knew.
+    fn rebase(&mut self, revision: u64, doc: String) -> Result<(), OtError> {
+        let pending = self.pending()?.unwrap_or_default();
         let theirs = diff(&self.server_text, &doc);
         let (pending2, local) = TextOperation::transform(&pending, &theirs)?;
         let text = local.apply(&self.text)?;
@@ -717,7 +856,7 @@ impl Session {
         } else {
             self.events.push_back(Event::Synchronized);
         }
-        Ok(Resync::Rebased)
+        Ok(())
     }
 
     fn reset(&mut self, revision: u64, doc: String) {
@@ -744,6 +883,7 @@ impl Session {
         self.ping_deadline = None;
         self.refresh_deadline = None;
         self.ack_deadline = None;
+        self.catch_up = None;
         let backoff = match &self.config.reconnect {
             Some(b) if self.ever_loaded && b.max_attempts.is_none_or(|max| self.attempts < max) => b.clone(),
             _ => return self.stop_without_close(error),
@@ -765,6 +905,7 @@ impl Session {
         self.ping_deadline = None;
         self.refresh_deadline = None;
         self.ack_deadline = None;
+        self.catch_up = None;
         self.stop_error = Some(error.clone());
         self.events.push_back(Event::Stopped(error));
     }
