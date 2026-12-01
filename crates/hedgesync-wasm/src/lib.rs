@@ -102,6 +102,7 @@ impl WasmSession {
                 Event::Disconnected { error, retry_at } => {
                     json!({ "type": "disconnected", "error": error_json(&error), "retryAt": retry_at.as_millis() })
                 }
+                Event::Deleted => json!({ "type": "deleted" }),
                 Event::Stopped(error) => json!({ "type": "stopped", "error": error_json(&error) }),
             }
             .to_string()

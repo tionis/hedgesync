@@ -25,6 +25,9 @@ use crate::operation::{OtError, TextOperation};
 use crate::socketio::{self, Packet};
 use crate::text::utf16_len;
 
+/// HedgeDoc 1's note permissions.
+pub const PERMISSIONS: [&str; 6] = ["freely", "editable", "limited", "locked", "protected", "private"];
+
 /// Milliseconds on the caller's monotonic clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(u64);
@@ -150,6 +153,9 @@ pub enum Event {
     NoteInfo(NoteInfo),
     /// The connection dropped; a reconnect is scheduled.
     Disconnected { error: Error, retry_at: Timestamp },
+    /// The note was deleted (by this session or another). A
+    /// [`Event::Stopped`] with [`ErrorKind::NotFound`] follows.
+    Deleted,
     /// The session ended. No more actions except a final [`Action::Close`].
     Stopped(Error),
 }
@@ -377,6 +383,48 @@ impl Session {
         }
     }
 
+    /// Ask the server to change the note's permission. Only the owner may;
+    /// HedgeDoc ignores anyone else without a reply, so a caller waits for
+    /// an [`Event::NoteInfo`] carrying the new permission, with a timeout.
+    pub fn set_permission(&mut self, permission: &str) -> Result<()> {
+        if !PERMISSIONS.contains(&permission) {
+            return Err(Error::new(
+                ErrorKind::Protocol,
+                format!("unknown permission '{permission}' (one of: {})", PERMISSIONS.join(", ")),
+            ));
+        }
+        self.check_owner("change the note's permission")?;
+        self.actions.push_back(Action::Send(socketio::event("permission", &[Value::from(permission)])));
+        Ok(())
+    }
+
+    /// Ask the server to delete the note. Only the owner may; on success the
+    /// server answers with [`Event::Deleted`], otherwise with nothing.
+    pub fn delete_note(&mut self) -> Result<()> {
+        self.check_owner("delete the note")?;
+        self.actions.push_back(Action::Send(socketio::event("delete", &[])));
+        Ok(())
+    }
+
+    fn check_owner(&self, what: &str) -> Result<()> {
+        if let Some(e) = &self.stop_error {
+            return Err(e.clone());
+        }
+        if self.conn != Conn::Live {
+            return Err(Error::new(ErrorKind::Transport, format!("not connected; cannot {what}")));
+        }
+        if !self.config.signed_in {
+            return Err(Error::new(ErrorKind::Unauthorized, format!("only the note's owner can {what}; sign in first")));
+        }
+        if self.info.owner.is_none() {
+            return Err(Error::new(
+                ErrorKind::Forbidden,
+                format!("the note has no owner (it was created anonymously), so nobody can {what}"),
+            ));
+        }
+        Ok(())
+    }
+
     /// End the session at the caller's request.
     pub fn stop_by_caller(&mut self) {
         if self.conn != Conn::Stopped {
@@ -503,7 +551,10 @@ impl Session {
                 Some(404) => self.stop(Error::new(ErrorKind::NotFound, "the note does not exist")),
                 _ => {}
             },
-            "delete" => self.stop(Error::new(ErrorKind::NotFound, "the note was deleted")),
+            "delete" => {
+                self.events.push_back(Event::Deleted);
+                self.stop(Error::new(ErrorKind::NotFound, "the note was deleted"));
+            }
             "ack" if self.ever_loaded => {
                 let revision = arg(0).as_u64().ok_or_else(|| OtError("ack without a revision".into()))?;
                 self.server_ack(revision)?;
