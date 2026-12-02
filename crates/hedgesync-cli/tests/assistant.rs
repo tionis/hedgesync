@@ -1,6 +1,9 @@
 //! `hedgesync assistant` against the HedgeDoc stand-in, with a shell
 //! command as the agent.
 
+// The agents are POSIX shell commands; on Windows they go to cmd.
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};

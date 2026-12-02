@@ -407,6 +407,8 @@ mod tests {
         assert_eq!(preset("./my-agent.sh", None, false).unwrap(), None);
     }
 
+    // The commands are POSIX shell; on Windows they go to cmd.
+    #[cfg(unix)]
     #[tokio::test]
     async fn command_agent_streams_and_reports_failures() {
         let req = AgentRequest {

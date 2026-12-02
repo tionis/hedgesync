@@ -497,6 +497,8 @@ fn watch_prints_text_and_events() {
 }
 
 /// A shell script for --editor, in a fresh directory.
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 fn script(body: &str) -> PathBuf {
     let path = cookie_file().with_file_name("editor.sh");
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -508,6 +510,8 @@ fn script(body: &str) -> PathBuf {
     path
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn edit_merges_saves_into_the_note() {
     let server = TestServer::start();
@@ -521,6 +525,8 @@ fn edit_merges_saves_into_the_note() {
     assert_eq!(run.out.status.code(), Some(4));
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn edit_new_writes_the_result_back() {
     let server = TestServer::start();
@@ -614,6 +620,8 @@ fn mirror_both_ways_merges() {
     });
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn clip_copy_paste_and_watch() {
     let server = TestServer::start();
@@ -706,6 +714,8 @@ fn serve_writes_into_notes() {
     assert_eq!(server.text("ops").unwrap(), "replaced\n");
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn exec_pipes_the_text_through_a_command() {
     let server = TestServer::start();

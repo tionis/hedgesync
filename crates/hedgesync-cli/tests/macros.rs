@@ -59,6 +59,8 @@ fn watch(url: &str, args: &[&str]) -> Watching {
     w
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn expands_once() {
     let server = TestServer::start();
@@ -88,6 +90,8 @@ fn expands_once() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed (exit 3)"));
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn note_content_never_becomes_shell_code() {
     let server = TestServer::start();
@@ -98,6 +102,8 @@ fn note_content_never_becomes_shell_code() {
     assert_eq!(server.text("n").unwrap(), "$(echo pwned); echo 'x'");
 }
 
+// The commands are POSIX shell; on Windows they go to cmd.
+#[cfg(unix)]
 #[test]
 fn watch_expands_what_others_type_and_streams() {
     let server = TestServer::start();

@@ -618,6 +618,8 @@ mod tests {
         [b"v11".to_vec(), ct].concat()
     }
 
+    // On Windows, Chromium cookies are refused (app-bound encryption).
+    #[cfg(not(windows))]
     #[test]
     fn chromium_values_decrypt() {
         let host = "md.example.com";
