@@ -481,12 +481,14 @@ impl Api {
                 300..=399 => {}
                 s => return Err(status_error(s, "log in")),
             }
-            let cookies: Vec<&str> = resp
-                .header_values("set-cookie")
-                .filter_map(|v| v.split(';').next())
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .collect();
+            // One per name: the first wins.
+            let mut cookies: Vec<&str> = Vec::new();
+            for c in resp.header_values("set-cookie").filter_map(|v| v.split(';').next()).map(str::trim) {
+                let name = c.split('=').next().unwrap_or_default();
+                if !c.is_empty() && !cookies.iter().any(|k| k.split('=').next() == Some(name)) {
+                    cookies.push(c);
+                }
+            }
             if cookies.is_empty() {
                 return Err(Error::new(
                     ErrorKind::Protocol,

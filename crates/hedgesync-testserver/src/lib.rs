@@ -582,7 +582,9 @@ fn respond(stream: &mut TcpStream, status: u16, headers: &[(&str, &str)], body: 
     }
     if status != 101 {
         // Like HedgeDoc (saveUninitialized), every answer carries a session cookie.
-        head.push_str("set-cookie: connect.sid=anon; Path=/; HttpOnly\r\n");
+        if !headers.iter().any(|(k, _)| *k == "set-cookie") {
+            head.push_str("set-cookie: connect.sid=anon; Path=/; HttpOnly\r\n");
+        }
         head.push_str(&format!("content-length: {}\r\nconnection: close\r\n", body.len()));
     }
     head.push_str("\r\n");
