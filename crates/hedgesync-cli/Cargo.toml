@@ -15,6 +15,14 @@ path = "src/main.rs"
 hedgesync-core = { path = "../hedgesync-core" }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
 regex = "1"
+rpassword = "7"
+# Reading browser cookie databases (login --from-browser).
+rusqlite = { version = "0.37", features = ["bundled"] }
+aes = "0.8"
+cbc = "0.1"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = "0.10"
+sha2 = "0.10"
 serde_json = { workspace = true }
 
 [dev-dependencies]

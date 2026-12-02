@@ -104,6 +104,9 @@ impl Context {
     }
 
     pub fn report_error(&self, e: &CliError) {
+        if e.is_silent() {
+            return;
+        }
         if self.json {
             println!("{}", e.json());
             return;
@@ -132,9 +135,23 @@ impl Context {
     }
 
     pub fn client(&self, server_url: &str, require_auth: bool) -> Result<Client> {
+        let cookie = if require_auth { Some(self.require_cookie(server_url)?) } else { self.cookie_for(server_url)? };
+        self.client_with_cookie(server_url, cookie)
+    }
+
+    /// A client without any session cookie.
+    pub fn anonymous_client(&self, server_url: &str) -> Result<Client> {
+        self.client_with_cookie(server_url, None)
+    }
+
+    /// The cookie from --cookie or HEDGEDOC_COOKIE, not from the store.
+    pub fn explicit_cookie(&self) -> Option<String> {
+        self.cookie.clone()
+    }
+
+    pub fn client_with_cookie(&self, server_url: &str, cookie: Option<String>) -> Result<Client> {
         let mut config = ClientConfig::new(server_url);
-        config.cookie =
-            if require_auth { Some(self.require_cookie(server_url)?) } else { self.cookie_for(server_url)? };
+        config.cookie = cookie;
         config.headers = self.headers.clone();
         if !self.reconnect {
             config.reconnect = None;

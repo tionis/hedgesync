@@ -19,6 +19,16 @@ impl CliError {
         CliError { message: message.into(), hint: None, data: json!({}) }
     }
 
+    /// Exit with status 1 without another message (the command already
+    /// reported what went wrong).
+    pub fn silent() -> Self {
+        CliError::new("")
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.message.is_empty()
+    }
+
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self

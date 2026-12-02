@@ -41,12 +41,18 @@ fn cookie_file() -> PathBuf {
 }
 
 fn hedgesync(args: &[&str], stdin: Option<&str>) -> Run {
+    hedgesync_with(args, stdin, &cookie_file(), &[])
+}
+
+fn hedgesync_with(args: &[&str], stdin: Option<&str>, cookies: &std::path::Path, env: &[(&str, &str)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hedgesync"));
     cmd.args(args)
-        .env("HEDGESYNC_COOKIE_FILE", cookie_file())
+        .env_remove("HEDGEDOC_PASSWORD")
+        .env("HEDGESYNC_COOKIE_FILE", cookies)
         .env_remove("HEDGEDOC_COOKIE")
         .env_remove("HEDGEDOC_HEADERS")
         .env("NO_COLOR", "1")
+        .envs(env.iter().copied())
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -250,4 +256,71 @@ fn permission_and_delete_need_the_owner() {
     assert_eq!(json["removedFromHistory"], true);
     assert_eq!(server.note_count(), 0);
     assert!(server.history("u1").is_empty());
+}
+
+#[test]
+fn login_save_refresh_logout() {
+    let server = TestServer::start();
+    server.add_account("me@example.com", "secret", "u7");
+    let store = cookie_file();
+    let s = server.url();
+    let run =
+        hedgesync_with(&["login", s, "-u", "me@example.com", "--password-stdin"], Some("wrong\n"), &store, &[]).fails();
+    assert!(run.stderr().contains("Invalid email or password"), "{}", run.stderr());
+    let run = hedgesync_with(&["login", s, "-u", "x", "-p", "secret"], None, &store, &[]).fails();
+    assert!(run.stderr().contains("not accepted as arguments"), "{}", run.stderr());
+    let run = hedgesync_with(&["login", "oidc", s], None, &store, &[]).fails();
+    assert!(run.stderr().contains("--from-browser"), "{}", run.stderr());
+
+    // Without --save the cookie goes to stdout.
+    let run =
+        hedgesync_with(&["login", s, "-u", "me@example.com"], None, &store, &[("HEDGEDOC_PASSWORD", "secret")]).ok();
+    let cookie = run.stdout().trim().to_owned();
+    assert!(server.is_signed_in(cookie.trim_start_matches("connect.sid=")), "{cookie}");
+
+    let json = hedgesync_with(
+        &["login", "email", s, "-u", "me@example.com", "--password-stdin", "--save", "--json"],
+        Some("secret\n"),
+        &store,
+        &[],
+    )
+    .ok()
+    .json();
+    assert_eq!(json["user"]["id"], "u7");
+    assert_eq!(json["saved"], true);
+    // Later commands use the saved cookie.
+    let json = hedgesync_with(&["me", s, "--json"], None, &store, &[]).ok().json();
+    assert_eq!(json["id"], "u7");
+
+    let json = hedgesync_with(&["sessions", "--json"], None, &store, &[]).ok().json();
+    assert_eq!(json["sessions"][0]["status"], "ok");
+    assert_eq!(json["sessions"][0]["source"]["method"], "email");
+    assert!(json["sessions"][0].get("cookie").is_none(), "no cookies in the listing");
+    let json = hedgesync_with(&["sessions", "refresh", "--json"], None, &store, &[]).ok().json();
+    assert_eq!(json["results"][0]["result"], "alive");
+
+    let json = hedgesync_with(&["logout", s, "--json"], None, &store, &[]).ok().json();
+    assert_eq!((json["endedOnServer"].clone(), json["removed"].clone()), (true.into(), true.into()));
+    let run = hedgesync_with(&["me", s], None, &store, &[]).fails();
+    assert!(run.stderr().contains("needs a session cookie"), "{}", run.stderr());
+}
+
+#[test]
+fn refresh_reports_expired_sessions() {
+    let server = TestServer::start();
+    server.add_account("me", "pw", "u7");
+    let store = cookie_file();
+    let s = server.url();
+    hedgesync_with(&["login", "ldap", s, "-u", "me", "--save"], None, &store, &[("HEDGEDOC_PASSWORD", "pw")]).ok();
+    // Ending the session elsewhere (with an explicit cookie leaves the store alone).
+    let cookie = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&store).unwrap()).unwrap()
+        ["servers"][s]["cookie"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let json = hedgesync_with(&["logout", s, "-c", &cookie, "--json"], None, &store, &[]).ok().json();
+    assert_eq!(json["removed"], false);
+    let run = hedgesync_with(&["sessions", "refresh", "--json"], None, &store, &[]).fails();
+    assert_eq!(run.json()["results"][0]["result"], "expired");
+    assert_eq!(run.json()["results"][0]["detail"], "log in again");
 }

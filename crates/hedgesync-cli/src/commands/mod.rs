@@ -1,8 +1,9 @@
 //! The commands, one module per group.
 
+mod auth;
 mod http;
 mod note;
-mod settings;
+pub mod settings;
 
 use clap::Subcommand;
 
@@ -26,6 +27,9 @@ pub enum Command {
     Permission(settings::Permission),
     Delete(settings::Delete),
     // HTTP commands.
+    Login(auth::Login),
+    Logout(auth::Logout),
+    Sessions(auth::Sessions),
     Download(http::Download),
     Publish(http::Publish),
     Me(http::Me),
@@ -46,6 +50,9 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Meta(c) => c.run(ctx),
         Command::Permission(c) => c.run(ctx),
         Command::Delete(c) => c.run(ctx),
+        Command::Login(c) => c.run(ctx),
+        Command::Logout(c) => c.run(ctx),
+        Command::Sessions(c) => c.run(ctx),
         Command::Download(c) => c.run(ctx),
         Command::Publish(c) => c.run(ctx),
         Command::Me(c) => c.run(ctx),
