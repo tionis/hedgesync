@@ -10,7 +10,9 @@ repository.workspace = true
 [features]
 default = ["blocking"]
 # Blocking HTTP + websocket client on reqwest and tungstenite. Off for WASM.
-blocking = ["dep:reqwest", "dep:tungstenite", "dep:rustls", "dep:webpki-roots"]
+blocking = ["dep:reqwest", "reqwest/blocking", "dep:tungstenite", "dep:rustls", "dep:webpki-roots"]
+# Async client on tokio: many sessions in one runtime, cancel-safe events.
+tokio = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:reqwest", "dep:tungstenite", "dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 ropey = { workspace = true }
@@ -23,3 +25,6 @@ reqwest = { workspace = true, optional = true }
 tungstenite = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt", "time", "sync", "net", "macros"], optional = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "__rustls-tls"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }

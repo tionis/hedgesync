@@ -14,4 +14,5 @@ tungstenite = { workspace = true }
 httparse = "1"
 
 [dev-dependencies]
-hedgesync-core = { path = "../hedgesync-core" }
+hedgesync-core = { path = "../hedgesync-core", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }

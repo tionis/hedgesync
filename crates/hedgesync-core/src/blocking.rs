@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
@@ -16,38 +15,10 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::merge::Merge;
 use crate::note_ref::NoteRef;
 use crate::presence::{Cursor, User};
-use crate::session::{Action, Backoff, Event, NoteInfo, Session, SessionConfig, Timestamp};
+use crate::session::{Action, Event, NoteInfo, Session, SessionConfig, Timestamp};
 use crate::TextOperation;
 
-#[derive(Debug, Clone)]
-pub struct ClientConfig {
-    pub server_url: String,
-    /// The `Cookie` header value of a signed-in session, if any. Without one
-    /// the client asks the server for an anonymous session.
-    pub cookie: Option<String>,
-    pub http_timeout: Duration,
-    pub connect_timeout: Duration,
-    pub ack_timeout: Duration,
-    pub reconnect: Option<Backoff>,
-    pub max_note_len: Option<usize>,
-    /// Extra headers for every HTTP request and the websocket handshake.
-    pub headers: Vec<(String, String)>,
-}
-
-impl ClientConfig {
-    pub fn new(server_url: impl Into<String>) -> Self {
-        Self {
-            server_url: server_url.into().trim_end_matches('/').to_owned(),
-            cookie: None,
-            http_timeout: Duration::from_secs(30),
-            connect_timeout: Duration::from_secs(15),
-            ack_timeout: Duration::from_secs(10),
-            reconnect: Some(Backoff::default()),
-            max_note_len: None,
-            headers: Vec::new(),
-        }
-    }
-}
+pub use crate::transport::ClientConfig;
 
 pub use crate::api::{CreateNote, HistoryEntry, NoteIdentity, NoteMetadata, Profile, PublicView, RevisionInfo};
 
@@ -88,14 +59,14 @@ impl Client {
         if let Some(body) = &req.body {
             builder = builder.body(body.clone());
         }
-        let resp = builder.send().map_err(http_error)?;
+        let resp = builder.send().map_err(crate::transport::http_error)?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = resp.bytes().map_err(http_error)?.to_vec();
+        let body = resp.bytes().map_err(crate::transport::http_error)?.to_vec();
         call.finish(&HttpResponse { status, headers, body })
     }
 
@@ -522,23 +493,7 @@ impl LiveSession {
     fn connect(&mut self) -> Result<()> {
         self.drop_socket();
         let url = self.session.socket_url();
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|e| Error::new(ErrorKind::Transport, format!("bad socket URL: {e}")))?;
-        let cookie = self
-            .cookie
-            .parse()
-            .map_err(|_| Error::new(ErrorKind::Unauthorized, "the session cookie is not a valid header value"))?;
-        for (name, value) in &self.headers {
-            let name = tungstenite::http::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| Error::new(ErrorKind::Protocol, format!("invalid header name: {name}")))?;
-            let value = value
-                .parse()
-                .map_err(|_| Error::new(ErrorKind::Protocol, format!("invalid value for header {name}")))?;
-            request.headers_mut().insert(name, value);
-        }
-        request.headers_mut().insert("cookie", cookie);
+        let request = crate::transport::ws_request(&url, &self.cookie, &self.headers)?;
         let uri = request.uri().clone();
         let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
         let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
@@ -569,20 +524,13 @@ impl LiveSession {
         if self.cancel.is_cancelled() {
             return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
         }
-        match tungstenite::client_tls_with_config(request, stream, None, Some(tls_connector()?)) {
+        match tungstenite::client_tls_with_config(request, stream, None, Some(crate::transport::tls_connector()?)) {
             Ok((ws, _)) => {
                 self.ws = Some(ws);
                 Ok(())
             }
             Err(HandshakeError::Failure(tungstenite::Error::Http(resp))) => {
-                let status = resp.status().as_u16();
-                Err(match status {
-                    400 => Error::new(
-                        ErrorKind::IncompatibleServer,
-                        "the server refused the Socket.IO 4 handshake; HedgeDoc 1.10.4 or newer is required",
-                    ),
-                    _ => crate::api::status_error(status, "open the realtime connection"),
-                })
+                Err(crate::transport::handshake_status_error(resp.status().as_u16()))
             }
             Err(HandshakeError::Failure(_)) if self.cancel.is_cancelled() => {
                 Err(Error::new(ErrorKind::Cancelled, "cancelled"))
@@ -599,26 +547,4 @@ impl Drop for LiveSession {
     fn drop(&mut self) {
         self.drop_socket();
     }
-}
-
-/// TLS for the websocket: rustls on ring with the Mozilla roots from
-/// webpki-roots, the same stack reqwest's `rustls-tls` uses for HTTP.
-fn tls_connector() -> Result<tungstenite::Connector> {
-    static CONFIG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
-    if let Some(config) = CONFIG.get() {
-        return Ok(tungstenite::Connector::Rustls(config.clone()));
-    }
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| Error::new(ErrorKind::Transport, format!("could not set up TLS: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(tungstenite::Connector::Rustls(CONFIG.get_or_init(|| Arc::new(config)).clone()))
-}
-
-fn http_error(e: reqwest::Error) -> Error {
-    let kind = if e.is_timeout() { ErrorKind::Timeout } else { ErrorKind::Transport };
-    // reqwest errors carry the URL, never headers, so no cookie leaks here.
-    Error::new(kind, e.to_string())
 }

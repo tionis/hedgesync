@@ -112,6 +112,9 @@ jobs:
       - name: The core builds without the blocking client
         run: cargo build -p hedgesync-core --no-default-features --locked
 
+      - name: The core builds with only the tokio client
+        run: cargo build -p hedgesync-core --no-default-features --features tokio --locked
+
       # The CLI must match the wasm-bindgen version in Cargo.lock.
       - name: Install wasm-bindgen
         run: |

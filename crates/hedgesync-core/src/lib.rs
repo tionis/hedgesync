@@ -23,6 +23,12 @@ pub mod text;
 
 #[cfg(feature = "blocking")]
 pub mod blocking;
+#[cfg(feature = "tokio")]
+pub mod tokio_client;
+#[cfg(any(feature = "blocking", feature = "tokio"))]
+mod transport;
+#[cfg(any(feature = "blocking", feature = "tokio"))]
+pub use transport::ClientConfig;
 
 pub use error::{Error, ErrorKind, Result};
 pub use merge::{Granularity, Merge};
