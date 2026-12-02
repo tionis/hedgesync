@@ -24,6 +24,13 @@
   - `hedgesync-wasm`: the session for JavaScript hosts, such as Obsidian.
   - `hedgesync-testserver`: an in-process HedgeDoc 1 stand-in with fault
     hooks, for tests.
+  - `hedgesync-cli`: the CLI in Rust, a single binary, being ported command
+    group by command group before it replaces the TypeScript CLI (see
+    ROADMAP.md). So far: the note and HTTP commands, `login`, live editing
+    (`watch`, `edit`, `exec`, `mirror`, `share`, `clip`, `serve`), the
+    Neovim bridge and `editor`, `mcp` (stdio, Streamable HTTP, bearer token,
+    OAuth with IndieAuth, sharing the TypeScript CLI's token store), `agent`
+    and `assistant`. It shares the cookie store with the TypeScript CLI.
 - `docs/cookie-store.md` documents the file `login --save` writes, so other
   programs can reuse a login.
 

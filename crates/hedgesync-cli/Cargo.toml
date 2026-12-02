@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 hedgesync-core = { path = "../hedgesync-core", features = ["tokio"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "signal", "sync", "net"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "signal", "sync", "net", "process", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
 url = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
@@ -35,6 +35,9 @@ tokio-util = "0.7"
 base64 = "0.22"
 getrandom = "0.3"
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 hedgesync-testserver = { path = "../hedgesync-testserver" }

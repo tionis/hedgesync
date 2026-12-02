@@ -645,6 +645,7 @@ dependencies = [
  "hedgesync-core",
  "hedgesync-testserver",
  "jiff 0.2.46",
+ "libc",
  "pbkdf2",
  "regex",
  "reqwest",

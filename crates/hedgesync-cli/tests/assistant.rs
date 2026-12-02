@@ -1,0 +1,107 @@
+//! `hedgesync assistant` against the HedgeDoc stand-in, with a shell
+//! command as the agent.
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hedgesync_testserver::TestServer;
+
+struct Running {
+    child: Child,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Running {
+    fn logged(&self, part: &str) -> bool {
+        self.log.lock().unwrap().iter().any(|l| l.contains(part))
+    }
+}
+
+fn start(url: &str, args: &[&str]) -> Running {
+    let dir = std::env::temp_dir().join(format!("hedgesync-assistant-test-{}-{}", std::process::id(), args.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+        .arg("assistant")
+        .arg(url)
+        .args(["--settle", "0.2"])
+        .args(args)
+        .env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json"))
+        .env_remove("HEDGEDOC_COOKIE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = child;
+    let stderr = child.stderr.take().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let lines = log.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
+            eprintln!("{line}");
+            lines.lock().unwrap().push(line);
+        }
+    });
+    let running = Running { child, log };
+    // Edits before the note has loaded would count as existing requests.
+    wait_for("the assistant to listen", || running.logged("Listening for"));
+    running
+}
+
+fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ok() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn answers_new_requests_below_them() {
+    let server = TestServer::start();
+    server.add_note("n", "# Notes\n\n@ai an old question\n");
+    let url = format!("{}/n", server.url());
+    let agent = r#"grep -q 'The request' && printf 'Hello from %s\n\nsecond line' "$HEDGESYNC_ASSISTANT_NAME""#;
+    let assistant = start(&url, &["--agent", agent]);
+
+    server.edit("n", "# Notes\n\n@ai an old question\n\nWhat now, @ai?\n\nThe end.");
+    wait_for("the answer", || {
+        let t = server.text("n").unwrap();
+        t.contains("> **ai:** Hello from ai\n>\n> second line") && !t.contains("hedgesync:")
+    });
+    let text = server.text("n").unwrap();
+    assert_eq!(
+        text,
+        "# Notes\n\n@ai an old question\n\nWhat now, @ai?\n\n> **ai:** Hello from ai\n>\n> second line\n\nThe end."
+    );
+    wait_for("the log", || assistant.logged("answered"));
+    assert!(assistant.logged("asked \"What now, @ai?\""));
+}
+
+#[test]
+fn allow_ignores_others_and_failures_are_written() {
+    let server = TestServer::start();
+    server.add_note("a", "start");
+    let url = format!("{}/a", server.url());
+    // The stand-in's edits have no user, so --allow refuses them.
+    let assistant = start(&url, &["--agent", "cat", "--allow", "alice"]);
+    server.edit("a", "start\n\n@ai please");
+    wait_for("the refusal", || assistant.logged("not in --allow"));
+    assert_eq!(server.text("a").unwrap(), "start\n\n@ai please");
+
+    server.add_note("b", "start");
+    let url = format!("{}/b", server.url());
+    let _failing = start(&url, &["--agent", "echo oops >&2; exit 2", "--name", "bot"]);
+    server.edit("b", "start\n\n@bot please");
+    wait_for("the error", || server.text("b").unwrap().contains("> **bot:** ⚠ The agent"));
+    assert!(server.text("b").unwrap().contains("exit code 2: oops"));
+}
