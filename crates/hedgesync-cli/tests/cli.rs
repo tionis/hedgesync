@@ -773,3 +773,21 @@ fn bridge_speaks_the_editor_protocol() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+#[test]
+fn transform_shifts_headings_with_pandoc() {
+    if Command::new("pandoc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("skipped: no pandoc");
+        return;
+    }
+    let server = TestServer::start();
+    server.add_note("n", "# Title\n\n## Part\n\ntext\n");
+    let u = url(&server, "n");
+    hedgesync(&["transform", &u, "--demote"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "## Title\n\n### Part\n\ntext\n");
+    hedgesync(&["transform", &u, "--shift", "-3"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "# Title\n\n# Part\n\ntext\n");
+    let run = hedgesync(&["transform", &u, "--to", "html"], None).ok();
+    assert!(run.stdout().contains("<h1 id=\"title\">Title</h1>"), "{}", run.stdout());
+    hedgesync(&["transform", &u, "--to", "html", "--demote"], None).fails();
+}

@@ -14,6 +14,7 @@ mod mirror;
 mod note;
 mod serve;
 pub mod settings;
+mod transform;
 
 use clap::Subcommand;
 
@@ -66,6 +67,7 @@ pub enum Command {
     Mcp(mcp::Mcp),
     Agent(agent::Agent),
     Assistant(assistant::Assistant),
+    Transform(transform::Transform),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -112,5 +114,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Mcp(c) => c.run(ctx),
         Command::Agent(c) => c.run(ctx),
         Command::Assistant(c) => c.run(ctx),
+        Command::Transform(c) => c.run(ctx),
     }
 }
