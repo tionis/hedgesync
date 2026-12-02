@@ -228,6 +228,25 @@ fn limited_servers() {
     assert_eq!(structured["results"][0]["matches"][0]["text"], "note a");
 }
 
+#[test]
+fn search_sees_changes_through_the_cache() {
+    let server = TestServer::start();
+    server.sign_in("s1", "ann");
+    server.add_note("a", "first draft");
+    let a = format!("{}/a", server.url());
+    let mut mcp = Mcp::start(&["--server", server.url()], Some("connect.sid=s1"));
+    // Reading puts the note into the history.
+    assert!(!mcp.call("read_note", json!({ "url": a })).2);
+    let (text, structured, _) = mcp.call("search_notes", json!({ "pattern": "draft" }));
+    assert_eq!(structured["results"][0]["matches"][0]["text"], "first draft", "{text}");
+    // The second search downloads only what changed, and sees the change.
+    server.edit("a", "second draft");
+    let (text, structured, _) = mcp.call("search_notes", json!({ "pattern": "draft" }));
+    assert_eq!(structured["results"][0]["matches"][0]["text"], "second draft", "{text}");
+    let (_, structured, _) = mcp.call("search_notes", json!({ "pattern": "second" }));
+    assert_eq!(structured["results"].as_array().unwrap().len(), 1);
+}
+
 /// `hedgesync mcp --http` on a free port; its endpoint URL.
 struct HttpMcp {
     child: Child,

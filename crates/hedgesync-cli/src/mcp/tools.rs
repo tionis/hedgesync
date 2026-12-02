@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::{iso_time, read_only_reason, server_arg, store, Context, ACK_TIMEOUT};
 use crate::line_diff::{diff_lines, hunks, prefix};
+use crate::note_cache::{NoteCache, Outcome};
 use crate::sections;
 
 /// Close a note's session after this long without a tool touching it.
@@ -599,6 +600,13 @@ impl Tools {
         let cookie = self.ctx.require_cookie(&server).map_err(to_tool)?;
         let client = self.ctx.async_client(&server, Some(cookie)).map_err(to_tool)?;
         let mut entries = client.history().await.map_err(|e| to_tool(e.into()))?;
+        // The cache follows the whole history (not a --note subset, which
+        // would drop the other notes from it).
+        if self.allowed_notes.is_none() {
+            if let Ok(mut cache) = NoteCache::open(&server) {
+                let _ = cache.set_history(&entries);
+            }
+        }
         let url_of =
             |id: &str| hedgesync_core::note_ref::NoteRef { server_url: server.clone(), note_id: id.to_owned() }.url();
         if let Some(allowed) = &self.allowed_notes {
@@ -702,6 +710,10 @@ impl Tools {
         let max_notes = a["max_notes"].as_u64().filter(|n| *n > 0).unwrap_or(25) as usize;
         let (server, notes) = self.history(arg_str(a, "server")?).await?;
         let client = self.ctx.async_client(&server, None).map_err(|e| ToolError(e.message))?;
+        // Unchanged notes come from the local cache (see note_cache).
+        let mut cache = if self.allowed_notes.is_none() { NoteCache::open(&server).ok() } else { None };
+        let mut copies = cache.as_ref().and_then(|c| c.copies().ok()).unwrap_or_default();
+        let mut outcomes = Vec::new();
         let total = notes.len() as u64;
         let mut results: Vec<(usize, Value)> = Vec::new();
         let mut done = 0u64;
@@ -711,15 +723,23 @@ impl Tools {
             while tasks.len() < SEARCH_PARALLEL && results.len() < max_notes && !run.cancel.is_cancelled() {
                 let Some((i, n)) = pending.next() else { break };
                 let (client, n) = (client.clone(), n.clone());
+                let id = hedgesync_core::note_ref::parse_note_url(&n.url).map(|r| r.note_id).unwrap_or_default();
+                let etag = copies.get(&id).and_then(|(etag, _)| etag.clone());
                 tasks.spawn(async move {
-                    let id = hedgesync_core::note_ref::parse_note_url(&n.url).map(|r| r.note_id).unwrap_or_default();
-                    (i, n, client.download(&id).await.ok())
+                    let outcome = Outcome::of(client.download_if_changed(&id, etag.as_deref()).await);
+                    (i, n, id, outcome)
                 });
             }
             let Some(joined) = tasks.join_next().await else { break };
-            let Ok((i, n, text)) = joined else { continue };
+            let Ok((i, n, id, outcome)) = joined else { continue };
             done += 1;
             (run.progress)(done, Some(total), n.title.clone());
+            let text = match &outcome {
+                Outcome::Changed { text, .. } => Some(text.clone()),
+                Outcome::Unchanged | Outcome::Failed => copies.remove(&id).map(|(_, t)| t),
+                Outcome::Gone => None,
+            };
+            outcomes.push((id, outcome));
             // Deleted or no longer readable: skipped.
             let Some(text) = text else { continue };
             let hits: Vec<Value> = text
@@ -735,6 +755,9 @@ impl Tools {
                     json!({ "title": n.title, "url": n.url, "matches": hits.into_iter().take(20).collect::<Vec<_>>(), "more": more }),
                 ));
             }
+        }
+        if let Some(cache) = &mut cache {
+            let _ = cache.apply(outcomes);
         }
         // In history order, whatever finished first.
         results.sort_by_key(|(i, _)| *i);

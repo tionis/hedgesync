@@ -9,7 +9,8 @@
   answers an unchanged note with an empty 304, so a search of a large
   history costs one small request per note. `search --offline` searches the
   cache without contacting the server, `--no-cache` skips it, and
-  `hedgesync cache status|clear|path` shows or clears it.
+  `hedgesync cache status|clear|path` shows or clears it. The MCP tool
+  `search_notes` uses the same cache (not on servers limited with `--note`).
 - Library: `download_if_changed` (in `Api`, the blocking and the tokio
   client), a conditional download by ETag.
 
