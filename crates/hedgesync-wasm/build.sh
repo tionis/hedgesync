@@ -20,6 +20,6 @@ extra=
 wasm-bindgen --target "$target" --out-dir "$out" --remove-name-section --remove-producers-section $extra \
   target/wasm32-unknown-unknown/wasm-release/hedgesync_wasm.wasm
 if [ "$target" = nodejs ]; then
-  # The repository's package.json says "type": "module"; this output is CommonJS.
+  # Marks the output as CommonJS for Node, whatever an enclosing package.json says.
   printf '{ "type": "commonjs" }\n' > "$out/package.json"
 fi

@@ -1,5 +1,5 @@
 //! The binding parser against fixtures generated from the Obsidian plugin's
-//! own code (scripts/gen-binding-fixtures.ts).
+//! TypeScript code, before the plugin moved onto this crate.
 
 use hedgesync_core::note_ref::{resolve_binding, split_frontmatter, BindingError};
 use serde_json::Value;

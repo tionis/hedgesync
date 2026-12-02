@@ -54,7 +54,7 @@ fn session(nvim: &Path, seed: u64, steps: usize, remote_edits: usize) {
     let cmd = serde_json::json!([env!("CARGO_BIN_EXE_hedgesync")]).to_string();
     let mut child = Command::new(nvim)
         .args(["--headless", "--clean", "-n", "-l"])
-        .arg(root().join("test/e2e/nvim-session.lua"))
+        .arg(root().join("crates/hedgesync-cli/tests/nvim-session.lua"))
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", &dir)

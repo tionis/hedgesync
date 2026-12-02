@@ -1,4 +1,4 @@
--- Driven by nvim.test.ts: open a note with the plugin, make random edits,
+-- Driven by tests/nvim.rs: open a note with the plugin, make random edits,
 -- wait for the test to finish its remote edits, then dump the buffer.
 local env = vim.env
 vim.opt.rtp:prepend(env.PLUGIN)
@@ -8,7 +8,7 @@ vim.notify = function(msg, level) table.insert(notes, msg) end
 
 local hs = require("hedgesync")
 -- $CMD (a JSON list) runs another CLI, e.g. the Rust binary.
-hs.setup({ cmd = env.CMD and vim.json.decode(env.CMD) or { "bun", env.CLI }, args = { "--quiet" } })
+hs.setup({ cmd = vim.json.decode(env.CMD), args = { "--quiet" } })
 local buf = hs.open(env.URL)
 local ok = vim.wait(20000, function() local s = hs.session(buf); return s and s.loaded end, 10)
 if not ok then

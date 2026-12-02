@@ -5,8 +5,8 @@
 //!   binding exactly as the Obsidian plugin (obsidian-hedgesync,
 //!   `src/frontmatter.ts` and `src/markdown.ts`) does, so Vulcan, the plugin
 //!   and the CLI agree on which note a vault file is bound to. Checked
-//!   against fixtures generated from the plugin's code
-//!   (`scripts/gen-binding-fixtures.ts`).
+//!   against fixtures generated from the plugin's TypeScript code before it
+//!   moved onto this crate (`tests/fixtures/bindings.json`).
 //! - [`parse_note_url`] reads a URL a person pasted, like the hedgesync CLI.
 //!
 //! Both understand published links (`/s/<id>`, `/p/<id>`) and action
