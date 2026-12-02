@@ -2,12 +2,8 @@
 
 ## Move to Rust
 
-The Rust workspace (`crates/`) has the core (protocol, OT, catch-up,
-presence, HTTP API, cookie store), a blocking client, the WASM build the
-Obsidian plugin now runs on, and a Rust test server. Still TypeScript: the
-CLI (`src/cli/`, ~9k lines, 25 commands) and the library behind it
-(macros, sections, pranks, terminal, editor bridge, note assistant, ~10k
-lines).
+Done: the Rust workspace (`crates/`) replaced the TypeScript library and
+CLI. The last TypeScript release is 2.7.0; 3.0.0 is the first Rust one.
 
 Done:
 
@@ -52,6 +48,7 @@ regular use, so all of them get ported before the TypeScript CLI goes:
 - [x] Distribution: `self-update`, and CI jobs that build the release
   binaries (static on Linux; the TypeScript releases' asset names, so
   either CLI's `self-update` finds them) on tags and by hand.
-- [ ] Retire the TypeScript CLI and the npm package, after the Obsidian
-  plugin's WASM release: the release publishes the Rust binaries, npm
-  publishing stops, README, docs and the Agent Skill describe the Rust CLI.
+- [x] Retire the TypeScript CLI and the npm package: the release publishes
+  the Rust binaries, npm publishing stops, README, docs and the Agent Skill
+  describe the Rust CLI. Release 3.0.0 together with (or after) the
+  Obsidian plugin's WASM release, and push the skill changes with it.

@@ -2,38 +2,57 @@
 
 ## Unreleased
 
+hedgesync is now written in Rust: the CLI is a single binary, and the
+TypeScript library and CLI are retired (their code is at tag `v2.7.0`).
+
+### Changed
+
+- The CLI is the Rust binary from the GitHub releases, under the same asset
+  names, so `hedgesync self-update` in 2.x updates a 2.x binary to it. Or
+  `cargo install --git https://github.com/tionis/hedgesync hedgesync-cli`.
+  Logins saved by 2.x keep working (same cookie store).
+- The npm package is no longer published. Remove an npm install with
+  `npm uninstall -g hedgesync` and install a release binary. The library
+  has no successor with the same API: Rust programs use `hedgesync-core`,
+  JavaScript hosts the WASM build (`crates/hedgesync-wasm`).
+- The CLI was redesigned in places while it was ported:
+  - `exec <url> <command>` pipes the note through a command, whose output
+    becomes the note (merged with concurrent edits; `--dry-run`,
+    `--timeout`, `--allow-empty`). It no longer runs JavaScript modules
+    with a connected client.
+  - `watch` prints the text whenever it changes; `--events` gives one line
+    per event, and `--json` makes either JSON lines. `--ndjson` is gone.
+  - `publish --slide` is `--slides`.
+  - `login --timeout` and the global `--debug` are gone; `FORCE_COLOR` is
+    no longer read (`NO_COLOR` and `--no-color` are).
+  - `clip` decides between copying and pasting by whether stdin is a pipe;
+    use `clip paste -o <file>` to paste into a file.
+  - New options, among others: `delete --yes` and `--keep-history`,
+    `history --clear`, `list --pinned`, `create` reading stdin,
+    `upload --url-only`, `self-update --to` and `--force`, short flags for
+    `macro` and `mirror`. `HEDGEDOC_HEADERS` may also be JSON.
+- `--version` prints only the version number.
+
 ### Added
 
 - `hedgesync prank --ghost-persona <text>`: an AI agent (`--agent`/`--api`,
   as for `--rule`) writes the ghost's remarks in character, reacting to what
   the victim just wrote. It picks the words a remark is about, and the ghost
   types it below that line or inline after them. `--ghost-linger` leaves
-  remarks in the note instead of erasing them.
-- Library: `ghostTypist` takes a `speak` function deciding what the ghost
-  says and where (`ghostAgent()` for an agent, `cannedGhost()` for fixed
-  messages), plus `settleMs` (haunt when a victim pauses) and `linger`.
-- Rust: a Cargo workspace (`crates/`, MIT OR Apache-2.0), the start of a
-  move to Rust. The TypeScript CLI and library are unchanged.
-  - `hedgesync-core`: the live editing session (ot.js operations; reconnects
-    that fetch the edits missed meanwhile and resend or acknowledge
-    unconfirmed ones; three-way merge with conflict ranges; who else has the
-    note open, and their cursors), HedgeDoc's HTTP operations, note links and frontmatter
-    bindings (read exactly as the Obsidian plugin reads them), and the session
-    cookie store. The session needs no async runtime: a blocking client runs
-    it on a socket, and a host can drive it from anything else.
+  remarks in the note instead of erasing them. `--rule` also catches a
+  pasted paragraph, not only one typed into.
+- A Cargo workspace (`crates/`):
+  - `hedgesync-core` (MIT OR Apache-2.0): the live editing session (ot.js
+    operations; reconnects that fetch the edits missed meanwhile and resend
+    or acknowledge unconfirmed ones; three-way merge with conflict ranges;
+    who else has the note open, and their cursors), HedgeDoc's HTTP
+    operations, note links and frontmatter bindings (read exactly as the
+    Obsidian plugin reads them), and the session cookie store. The session
+    needs no async runtime; there are a blocking and a tokio client.
   - `hedgesync-wasm`: the session for JavaScript hosts, such as Obsidian.
   - `hedgesync-testserver`: an in-process HedgeDoc 1 stand-in with fault
     hooks, for tests.
-  - `hedgesync-cli`: the CLI in Rust, a single binary, being ported command
-    group by command group before it replaces the TypeScript CLI (see
-    ROADMAP.md). So far: the note and HTTP commands, `login`, live editing
-    (`watch`, `edit`, `exec`, `mirror`, `share`, `clip`, `serve`), the
-    Neovim bridge and `editor`, `mcp` (stdio, Streamable HTTP, bearer token,
-    OAuth with IndieAuth, sharing the TypeScript CLI's token store), `agent`,
-    `assistant`, `transform`, `macro`, `terminal`, `prank` and
-    `self-update`. It shares the cookie store with the TypeScript CLI, and
-    `--version` prints the bare version as the TypeScript CLI's
-    `self-update` expects, so its installs can update to a Rust release.
+  - `hedgesync-cli`: the `hedgesync` binary, with every command of 2.x.
 - `docs/cookie-store.md` documents the file `login --save` writes, so other
   programs can reuse a login.
 

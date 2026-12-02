@@ -4,11 +4,11 @@
 -- it. The bridge does all operational transformation; this side only reports
 -- buffer changes and applies remote edits whose `base` matches the
 -- number of changes it has sent, dropping stale ones (the bridge resends them
--- rebased). See src/editor-bridge.ts for the protocol.
+-- rebased). See crates/hedgesync-cli/src/bridge.rs for the protocol.
 
 local M = {}
 
---- Editor protocol this plugin speaks (BRIDGE_PROTOCOL in src/editor-bridge.ts).
+--- Editor protocol this plugin speaks (PROTOCOL in crates/hedgesync-cli/src/bridge.rs).
 M.protocol = 1
 
 --- Plugin root directory (holds .hedgesync-install.json when installed by

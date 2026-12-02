@@ -17,7 +17,7 @@ be combined.
 
 ## Before you start
 
-Install hedgesync (`npm install -g hedgesync`, or a binary from the
+Install hedgesync (a binary from the
 [releases](https://github.com/tionis/hedgesync/releases)) and sign in to your
 HedgeDoc server once, e.g. by reusing your browser's session:
 

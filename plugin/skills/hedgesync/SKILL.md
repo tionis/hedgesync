@@ -2,7 +2,7 @@
 name: hedgesync
 description: Read, edit and collaborate live in HedgeDoc notes (collaborative Markdown, also known as CodiMD) with the hedgesync CLI or its MCP server. Use when the user shares a HedgeDoc note URL (e.g. https://md.example.com/abc123), asks to read, update, summarize, search or create HedgeDoc notes, or wants an agent to work in a note alongside people, e.g. answering requests written into it.
 license: AGPL-3.0-only
-compatibility: Needs the hedgesync CLI (npm install -g hedgesync, or a release binary) and network access to the HedgeDoc server.
+compatibility: Needs the hedgesync CLI (a release binary from https://github.com/tionis/hedgesync/releases, version 3 or later) and network access to the HedgeDoc server.
 metadata:
   homepage: https://github.com/tionis/hedgesync
 ---
@@ -70,7 +70,7 @@ hedgesync create <server-url> -f note.md              # a new note; prints its U
 To act on requests people write into a note (e.g. lines mentioning
 `@agent`), prefer the MCP tool `wait_for_change` with `until: "@agent"`: it
 returns what changed and who changed it, then you act and wait again. Without
-MCP, `hedgesync watch <url> --ndjson` streams changes, but it never exits on
+MCP, `hedgesync watch <url> --events --json` streams changes, but it never exits on
 its own; run it in the background or with a timeout. For a ready-made bot that
 answers mentions with an LLM, see `hedgesync help assistant`.
 

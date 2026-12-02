@@ -11,7 +11,7 @@ Requires Neovim 0.11+ and the `hedgesync` CLI.
 The plugin ships inside the `hedgesync` binary, so the two always match:
 
 ```sh
-# 1. The CLI: a release binary (or `npm i -g hedgesync`)
+# 1. The CLI: a release binary (or cargo install --git https://github.com/tionis/hedgesync hedgesync-cli)
 curl -fL https://github.com/tionis/hedgesync/releases/latest/download/hedgesync-linux-x64 \
   -o ~/.local/bin/hedgesync && chmod +x ~/.local/bin/hedgesync
 
@@ -57,7 +57,8 @@ nothing, because the startup file only defines `:Hedge` and an autocmd; the
 module loads on first use.
 
 To hack on the plugin, point `dir` at `editors/nvim` in a checkout instead
-and run the CLI from the same checkout (`cmd = { "bun", "<checkout>/bin/hedgesync.ts" }`).
+and run the CLI from the same checkout
+(`cmd = { "cargo", "run", "-q", "--manifest-path", "<checkout>/Cargo.toml", "-p", "hedgesync-cli", "--" }`).
 
 ## Use
 
@@ -127,7 +128,7 @@ For a statusline: `require("hedgesync").status()` returns e.g.
 
 ```lua
 require("hedgesync").setup({
-  cmd = { "hedgesync" },   -- how to run the CLI, e.g. { "bun", "/path/to/bin/hedgesync.ts" }
+  cmd = { "hedgesync" },   -- how to run the CLI, e.g. { "/path/to/target/debug/hedgesync" }
   args = {},               -- extra args for `hedgesync bridge`, e.g. { "--cookie", "..." }
   cursors = true,          -- show other people's cursors
   cursor_debounce = 50,    -- ms before sending your cursor position
@@ -142,7 +143,7 @@ editor and the bridge are separate processes, a remote edit can be in flight
 while you type; the bridge runs a second OT link toward the editor (all
 transforming happens in the bridge; the plugin applies a remote edit only if
 it has typed nothing since, and the bridge resends dropped ones rebased). The
-protocol is documented in `src/editor-bridge.ts`.
+protocol is documented in `crates/hedgesync-cli/src/bridge.rs`.
 
 The plugin does not trust `on_bytes` for content: some commands (`J`, undo)
 report changes before the buffer holds the new text. It keeps a snapshot of
