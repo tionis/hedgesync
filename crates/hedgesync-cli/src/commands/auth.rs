@@ -220,6 +220,7 @@ fn session_from_browser(
         message: e.message,
         hint: e.hint,
         data: json!({}),
+        code: 1,
     })?;
     if candidates.is_empty() {
         let pick = if profile.is_some() { "" } else { " (or pick a profile with --profile)" };

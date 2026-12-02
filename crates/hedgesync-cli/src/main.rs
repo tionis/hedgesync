@@ -5,6 +5,7 @@ mod commands;
 mod context;
 mod error;
 mod frontmatter;
+mod interrupt;
 mod line_diff;
 
 use std::process::ExitCode;
@@ -35,7 +36,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             ctx.report_error(&e);
-            ExitCode::FAILURE
+            ExitCode::from(e.code)
         }
     }
 }

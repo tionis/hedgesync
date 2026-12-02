@@ -1,6 +1,7 @@
 //! The commands, one module per group.
 
 mod auth;
+mod files;
 pub mod http;
 mod live;
 mod note;
@@ -46,6 +47,8 @@ pub enum Command {
     HistoryDelete(http::HistoryDelete),
     Status(http::Status),
     Watch(live::Watch),
+    Edit(files::Edit),
+    Share(files::Share),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -81,5 +84,7 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::HistoryDelete(c) => c.run(ctx),
         Command::Status(c) => c.run(ctx),
         Command::Watch(c) => c.run(ctx),
+        Command::Edit(c) => c.run(ctx),
+        Command::Share(c) => c.run(ctx),
     }
 }

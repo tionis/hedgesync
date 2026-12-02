@@ -187,6 +187,8 @@ impl Client {
             origin,
             connect_timeout: self.config.connect_timeout,
             cancel,
+            server_url: self.api.server_url().to_owned(),
+            note_id: note_id.to_owned(),
         };
         loop {
             match live.next_event(None)? {
@@ -243,6 +245,8 @@ pub struct LiveSession {
     origin: Instant,
     connect_timeout: Duration,
     cancel: CancelHandle,
+    server_url: String,
+    note_id: String,
 }
 
 /// Upper bound on one blocking wait, so cancellation is noticed even
@@ -250,6 +254,14 @@ pub struct LiveSession {
 const TICK: Duration = Duration::from_millis(100);
 
 impl LiveSession {
+    pub fn server_url(&self) -> &str {
+        &self.server_url
+    }
+
+    pub fn note_id(&self) -> &str {
+        &self.note_id
+    }
+
     pub fn text(&self) -> &str {
         self.session.text()
     }

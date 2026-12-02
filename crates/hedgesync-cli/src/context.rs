@@ -89,6 +89,13 @@ impl Context {
         }
     }
 
+    /// A warning: shown unless --quiet (on stderr, also under --json).
+    pub fn warn(&self, message: &str) {
+        if !self.quiet {
+            eprintln!("{} {message}", self.paint("33", "Warning:"));
+        }
+    }
+
     /// A command's result: `data` as JSON under --json, else what `human` prints.
     pub fn result(&self, data: Value, human: impl FnOnce()) {
         if self.json {

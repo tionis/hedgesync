@@ -490,3 +490,75 @@ fn watch_prints_text_and_events() {
     events.wait_for(|l| l.contains("\"deleted\""));
     assert!(events.wait_exit().success());
 }
+
+/// A shell script for --editor, in a fresh directory.
+fn script(body: &str) -> PathBuf {
+    let path = cookie_file().with_file_name("editor.sh");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+#[test]
+fn edit_merges_saves_into_the_note() {
+    let server = TestServer::start();
+    server.add_note("n", "one\ntwo");
+    // The editor gets the note with a final newline, which the note keeps not having.
+    let editor = script(r#"test "$(cat "$1")" = "$(printf 'one\ntwo')" || exit 3; printf 'one\ntwo\nthree\n' > "$1""#);
+    hedgesync(&["edit", &url(&server, "n"), "-e", editor.to_str().unwrap()], None).ok();
+    assert_eq!(server.text("n").unwrap(), "one\ntwo\nthree");
+    let failing = script("exit 4");
+    let run = hedgesync(&["edit", &url(&server, "n"), "-e", failing.to_str().unwrap()], None);
+    assert_eq!(run.out.status.code(), Some(4));
+}
+
+#[test]
+fn edit_new_writes_the_result_back() {
+    let server = TestServer::start();
+    let file = cookie_file().with_file_name("COMMIT_EDITMSG");
+    std::fs::write(&file, "draft\n").unwrap();
+    let editor = script(r#"printf 'final message\n' > "$1""#);
+    let run = hedgesync(
+        &[
+            "edit",
+            "--new",
+            server.url(),
+            file.to_str().unwrap(),
+            "-e",
+            editor.to_str().unwrap(),
+            "--delete-after",
+            "-c",
+            "connect.sid=good",
+        ],
+        None,
+    )
+    .ok();
+    assert!(run.stderr().contains("Editing together:"), "{}", run.stderr());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "final message\n");
+    assert_eq!(server.note_count(), 0, "deleted afterwards");
+}
+
+#[test]
+fn share_syncs_both_ways() {
+    let server = TestServer::start();
+    server.add_note("n", "a");
+    let file = cookie_file().with_file_name("shared.txt");
+    let share = Background::start(&["share", file.to_str().unwrap(), &url(&server, "n"), "--json"]);
+    share.wait_for(|l| l.contains("\"link\""));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\n");
+    std::fs::write(&file, "a\nmine\n").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while server.text("n").unwrap() != "a\nmine" {
+        assert!(std::time::Instant::now() < deadline, "file change not sent: {:?}", server.text("n"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    server.edit("n", "theirs\na\nmine");
+    while std::fs::read_to_string(&file).unwrap() != "theirs\na\nmine\n" {
+        assert!(std::time::Instant::now() < deadline, "remote change not written");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

@@ -10,13 +10,20 @@ pub struct CliError {
     pub hint: Option<String>,
     /// Extra fields for `--json` (e.g. the error kind).
     pub data: Value,
+    /// The process's exit status.
+    pub code: u8,
 }
 
 pub type Result<T, E = CliError> = std::result::Result<T, E>;
 
 impl CliError {
     pub fn new(message: impl Into<String>) -> Self {
-        CliError { message: message.into(), hint: None, data: json!({}) }
+        CliError { message: message.into(), hint: None, data: json!({}), code: 1 }
+    }
+
+    /// Exit with this status and no message (e.g. an editor's own status).
+    pub fn exit(code: u8) -> Self {
+        CliError { code, ..CliError::silent() }
     }
 
     /// Exit with status 1 without another message (the command already
@@ -62,7 +69,12 @@ impl From<Error> for CliError {
             }
             _ => None,
         };
-        CliError { hint: hint.map(str::to_owned), data: json!({ "kind": e.kind().name() }), message: e.message }
+        CliError {
+            hint: hint.map(str::to_owned),
+            data: json!({ "kind": e.kind().name() }),
+            message: e.message,
+            code: 1,
+        }
     }
 }
 
