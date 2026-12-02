@@ -723,3 +723,53 @@ fn exec_pipes_the_text_through_a_command() {
     hedgesync(&["exec", &u, "true"], None).fails();
     assert_eq!(server.text("n").unwrap(), "A\nB\n");
 }
+
+#[test]
+fn bridge_speaks_the_editor_protocol() {
+    let info = hedgesync(&["bridge", "--info"], None).ok().json();
+    assert_eq!(info["protocol"], 1);
+
+    let server = TestServer::start();
+    server.add_note("n", "ab");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+        .args(["bridge", &url(&server, "n")])
+        .env("HEDGESYNC_COOKIE_FILE", cookie_file())
+        .env_remove("HEDGEDOC_COOKIE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout).lines().map_while(|l| l.ok()) {
+            let _ = tx.send(serde_json::from_str(&line).unwrap());
+        }
+    });
+    let next = |t: &str| loop {
+        let m = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|_| panic!("no {t} message"));
+        if m["t"] == t {
+            return m;
+        }
+    };
+    let ready = next("ready");
+    assert_eq!(ready["editable"], true);
+    let reset = next("reset");
+    assert_eq!(reset["text"], "ab");
+    // The editor types "c" at the end: row 0, byte 2; the buffer is "abc\n" (4 bytes).
+    let change = serde_json::json!({ "t": "change", "epoch": reset["epoch"], "seen": reset["seq"], "sr": 0, "sc": 2, "oer": 0, "oec": 0, "text": "c", "size": 4 });
+    writeln!(stdin, "{change}").unwrap();
+    eventually("the keystroke reaches the server", || server.text("n").unwrap() == "abc");
+    server.edit("n", "Xabc");
+    let edit = next("edit");
+    assert_eq!(edit["edits"][0], serde_json::json!({ "sr": 0, "sc": 0, "er": 0, "ec": 0, "text": "X" }));
+    writeln!(stdin, "{}", serde_json::json!({ "t": "close" })).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < deadline, "bridge did not exit on close");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

@@ -1,5 +1,6 @@
 //! hedgesync: a command-line client for HedgeDoc 1.
 
+mod bridge;
 mod browser_cookies;
 mod clip_note;
 mod commands;

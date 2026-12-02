@@ -7,7 +7,8 @@ local notes = {}
 vim.notify = function(msg, level) table.insert(notes, msg) end
 
 local hs = require("hedgesync")
-hs.setup({ cmd = { "bun", env.CLI }, args = { "--quiet" } })
+-- $CMD (a JSON list) runs another CLI, e.g. the Rust binary.
+hs.setup({ cmd = env.CMD and vim.json.decode(env.CMD) or { "bun", env.CLI }, args = { "--quiet" } })
 local buf = hs.open(env.URL)
 local ok = vim.wait(20000, function() local s = hs.session(buf); return s and s.loaded end, 10)
 if not ok then
