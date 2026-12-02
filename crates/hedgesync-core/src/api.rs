@@ -75,6 +75,9 @@ pub struct Api {
     cookie: Option<String>,
     /// Refuse notes longer than this many UTF-16 code units.
     pub max_note_len: Option<usize>,
+    /// Extra headers sent with every request (e.g. for a proxy in front of
+    /// the server). Names in any case.
+    pub headers: Vec<(String, String)>,
 }
 
 /// A note to create with [`Api::create`].
@@ -147,7 +150,12 @@ pub enum PublicView {
 
 impl Api {
     pub fn new(server_url: &str, cookie: Option<String>) -> Self {
-        Self { server_url: server_url.trim().trim_end_matches('/').to_owned(), cookie, max_note_len: None }
+        Self {
+            server_url: server_url.trim().trim_end_matches('/').to_owned(),
+            cookie,
+            max_note_len: None,
+            headers: Vec::new(),
+        }
     }
 
     pub fn server_url(&self) -> &str {
@@ -159,7 +167,8 @@ impl Api {
     }
 
     fn request(&self, method: &'static str, path: &str) -> HttpRequest {
-        let mut headers = Vec::new();
+        let mut headers: Vec<(String, String)> =
+            self.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect();
         if let Some(cookie) = &self.cookie {
             headers.push(("cookie".to_owned(), cookie.clone()));
         }
@@ -174,7 +183,7 @@ impl Api {
     /// The realtime connection needs a session even for anonymous use.
     pub fn anonymous_session(&self) -> Call<String> {
         let mut request = self.request("GET", "/config");
-        request.headers.clear();
+        request.headers.retain(|(k, _)| k != "cookie");
         Call::new(request, |resp| {
             let cookies: Vec<&str> = resp
                 .header_values("set-cookie")
@@ -567,6 +576,16 @@ mod tests {
             v6.public_url("n", PublicView::Published).finish(&redirect("http://[::1]:3000/s/x")).unwrap(),
             "http://[::1]:3000/s/x"
         );
+    }
+
+    #[test]
+    fn extra_headers_go_with_every_request() {
+        let mut api = Api::new("http://h", Some("connect.sid=x".into()));
+        api.headers = vec![("X-Proxy-Auth".into(), "token".into())];
+        let names = |r: &HttpRequest| r.headers.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>();
+        assert_eq!(names(api.download("n").request()), ["x-proxy-auth=token", "cookie=connect.sid=x"]);
+        // The anonymous session drops the cookie, not the extra headers.
+        assert_eq!(names(api.anonymous_session().request()), ["x-proxy-auth=token"]);
     }
 
     #[test]

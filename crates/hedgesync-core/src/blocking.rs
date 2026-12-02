@@ -30,6 +30,8 @@ pub struct ClientConfig {
     pub ack_timeout: Duration,
     pub reconnect: Option<Backoff>,
     pub max_note_len: Option<usize>,
+    /// Extra headers for every HTTP request and the websocket handshake.
+    pub headers: Vec<(String, String)>,
 }
 
 impl ClientConfig {
@@ -42,6 +44,7 @@ impl ClientConfig {
             ack_timeout: Duration::from_secs(10),
             reconnect: Some(Backoff::default()),
             max_note_len: None,
+            headers: Vec::new(),
         }
     }
 }
@@ -64,6 +67,7 @@ impl Client {
             .map_err(|e| Error::new(ErrorKind::Transport, format!("could not set up HTTP: {e}")))?;
         let mut api = Api::new(&config.server_url, config.cookie.clone());
         api.max_note_len = config.max_note_len;
+        api.headers = config.headers.clone();
         Ok(Self { http, api, config })
     }
 
@@ -204,8 +208,15 @@ impl Client {
         config.max_note_len = self.config.max_note_len;
         let origin = Instant::now();
         let session = Session::new(config, Timestamp::from_millis(0));
-        let mut live =
-            LiveSession { session, ws: None, cookie, origin, connect_timeout: self.config.connect_timeout, cancel };
+        let mut live = LiveSession {
+            session,
+            ws: None,
+            cookie,
+            headers: self.config.headers.clone(),
+            origin,
+            connect_timeout: self.config.connect_timeout,
+            cancel,
+        };
         loop {
             match live.next_event(None)? {
                 Some(Event::Ready { .. }) => return Ok(live),
@@ -257,6 +268,7 @@ pub struct LiveSession {
     session: Session,
     ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
     cookie: String,
+    headers: Vec<(String, String)>,
     origin: Instant,
     connect_timeout: Duration,
     cancel: CancelHandle,
@@ -518,6 +530,14 @@ impl LiveSession {
             .cookie
             .parse()
             .map_err(|_| Error::new(ErrorKind::Unauthorized, "the session cookie is not a valid header value"))?;
+        for (name, value) in &self.headers {
+            let name = tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| Error::new(ErrorKind::Protocol, format!("invalid header name: {name}")))?;
+            let value = value
+                .parse()
+                .map_err(|_| Error::new(ErrorKind::Protocol, format!("invalid value for header {name}")))?;
+            request.headers_mut().insert(name, value);
+        }
         request.headers_mut().insert("cookie", cookie);
         let uri = request.uri().clone();
         let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
