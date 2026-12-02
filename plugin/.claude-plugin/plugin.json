@@ -6,7 +6,7 @@
   "author": { "name": "tionis", "url": "https://github.com/tionis" },
   "homepage": "https://github.com/tionis/hedgesync",
   "repository": "https://github.com/tionis/hedgesync",
-  "license": "AGPL-3.0-only",
+  "license": "MIT OR Apache-2.0",
   "keywords": ["hedgedoc", "codimd", "markdown", "notes", "collaboration", "mcp"],
   "userConfig": {
     "server": {

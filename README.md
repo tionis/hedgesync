@@ -723,9 +723,10 @@ against `hedgesync-testserver`, an in-process HedgeDoc 1 stand-in.
 
 ## License
 
-The Rust crates are licensed under MIT OR Apache-2.0 (`license` in
-`Cargo.toml`). The `LICENSE` file in the repository root is the AGPL-3.0,
-under which the TypeScript versions (up to 2.7.0) were released.
+hedgesync is licensed under either of [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE), at your option: the crates, the Neovim plugin
+and the Agent Skill alike. Versions up to 2.7.0 (TypeScript) were released
+under the AGPL-3.0.
 
 Contributions are welcome: issues and pull requests on
 [GitHub](https://github.com/tionis/hedgesync).

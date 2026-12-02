@@ -32,6 +32,8 @@ TypeScript library and CLI are retired (their code is at tag `v2.7.0`).
     `upload --url-only`, `self-update --to` and `--force`, short flags for
     `macro` and `mirror`. `HEDGEDOC_HEADERS` may also be JSON.
 - `--version` prints only the version number.
+- License: MIT OR Apache-2.0 (was AGPL-3.0-only), for everything in the
+  repository: the CLI, the libraries, the Neovim plugin and the Agent Skill.
 
 ### Added
 
