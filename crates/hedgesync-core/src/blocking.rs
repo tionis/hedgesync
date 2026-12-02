@@ -538,8 +538,27 @@ impl LiveSession {
         if self.cancel.is_cancelled() {
             return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
         }
-        match tungstenite::client_tls_with_config(request, stream, None, Some(crate::transport::tls_connector()?)) {
+        // The handshake runs non-blocking, so a cancel is noticed between
+        // rounds on every platform (on Windows, shutting down the cancel
+        // handle's duplicate socket does not wake a blocked read).
+        stream.set_nonblocking(true).map_err(|e| Error::new(ErrorKind::Transport, e.to_string()))?;
+        let give_up = Instant::now() + self.connect_timeout;
+        let mut result = tungstenite::client_tls_with_config(request, stream, None, Some(crate::transport::tls_connector()?));
+        while let Err(HandshakeError::Interrupted(mid)) = result {
+            if self.cancel.is_cancelled() {
+                return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
+            }
+            if Instant::now() >= give_up {
+                return Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out"));
+            }
+            std::thread::sleep(HANDSHAKE_POLL);
+            result = mid.handshake();
+        }
+        match result {
             Ok((ws, _)) => {
+                if let Some(s) = tcp_stream(&ws) {
+                    s.set_nonblocking(false).map_err(|e| Error::new(ErrorKind::Transport, e.to_string()))?;
+                }
                 self.ws = Some(ws);
                 Ok(())
             }
@@ -552,10 +571,13 @@ impl LiveSession {
             Err(HandshakeError::Failure(e)) => {
                 Err(Error::new(ErrorKind::Transport, format!("websocket handshake failed: {e}")))
             }
-            Err(HandshakeError::Interrupted(_)) => Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out")),
+            Err(HandshakeError::Interrupted(_)) => unreachable!("resumed above"),
         }
     }
 }
+
+/// How often a non-blocking websocket handshake is resumed.
+const HANDSHAKE_POLL: Duration = Duration::from_millis(5);
 
 /// The TCP stream under a websocket, plain or TLS.
 fn tcp_stream(ws: &WebSocket<MaybeTlsStream<TcpStream>>) -> Option<&TcpStream> {
