@@ -2,6 +2,7 @@
 
 mod auth;
 pub mod http;
+mod live;
 mod note;
 pub mod settings;
 
@@ -44,6 +45,7 @@ pub enum Command {
     Unpin(http::Unpin),
     HistoryDelete(http::HistoryDelete),
     Status(http::Status),
+    Watch(live::Watch),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -78,5 +80,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Unpin(c) => c.run(ctx),
         Command::HistoryDelete(c) => c.run(ctx),
         Command::Status(c) => c.run(ctx),
+        Command::Watch(c) => c.run(ctx),
     }
 }

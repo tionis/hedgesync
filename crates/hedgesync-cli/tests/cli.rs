@@ -406,3 +406,87 @@ fn upload_export_status_links() {
     assert_eq!(json["slide"], format!("{}/p/n", server.url()));
     assert_eq!(json["view"], format!("{}/n?view", server.url()));
 }
+
+/// A long-running command whose stdout lines can be read as they come.
+struct Background {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl Background {
+    fn start(args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+            .args(args)
+            .env("HEDGESYNC_COOKIE_FILE", cookie_file())
+            .env_remove("HEDGEDOC_COOKIE")
+            .env_remove("HEDGEDOC_HEADERS")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(|l| l.ok()) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, lines }
+    }
+
+    /// The next line matching `pred`, within 5 s.
+    fn wait_for(&self, pred: impl Fn(&str) -> bool) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(l) if pred(&l) => return l,
+                Ok(l) => seen.push(l),
+                Err(e) => panic!("no matching line ({e}); saw: {seen:#?}"),
+            }
+        }
+    }
+
+    fn wait_exit(mut self) -> std::process::ExitStatus {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(std::time::Instant::now() < deadline, "did not exit");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn watch_prints_text_and_events() {
+    let server = TestServer::start();
+    server.add_note("n", "a");
+    let u = url(&server, "n");
+    let text = Background::start(&["watch", &u, "--json", "--settle", "50"]);
+    let events = Background::start(&["watch", &u, "--events", "--json"]);
+    text.wait_for(|l| l.contains("\"content\":\"a\""));
+    events.wait_for(|l| l.contains("\"ready\""));
+    server.edit("n", "ab");
+    let line: Value = serde_json::from_str(&events.wait_for(|l| l.contains("\"change\""))).unwrap();
+    assert_eq!(line["inserts"][0], serde_json::json!({ "position": 1, "text": "b" }));
+    let line: Value = serde_json::from_str(&text.wait_for(|l| l.contains("\"text\""))).unwrap();
+    assert_eq!(line["content"], "ab");
+    server.delete("n");
+    events.wait_for(|l| l.contains("\"deleted\""));
+    assert!(events.wait_exit().success());
+}

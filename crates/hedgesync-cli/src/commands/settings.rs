@@ -49,7 +49,7 @@ fn wait_for_users(live: &mut LiveSession) -> Result<()> {
     Ok(())
 }
 
-fn user_json(u: &User) -> Value {
+pub fn user_json(u: &User) -> Value {
     json!({ "id": u.id, "name": u.name, "userId": u.user_id, "signedIn": signed_in(u), "color": u.color })
 }
 
@@ -57,7 +57,7 @@ fn signed_in(u: &User) -> bool {
     u.user_id.is_some() || u.login
 }
 
-fn describe(ctx: &Context, u: &User) -> String {
+pub fn describe(ctx: &Context, u: &User) -> String {
     let guest = if signed_in(u) { String::new() } else { ctx.paint_stdout("2", " (guest)") };
     format!("{}{guest}", u.name.as_deref().unwrap_or("Guest"))
 }
@@ -237,7 +237,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// HH:MM:SS (UTC) of a time in milliseconds.
-fn clock_time(ms: i64) -> String {
+pub fn clock_time(ms: i64) -> String {
     iso_time(ms)[11..19].to_owned()
 }
 
