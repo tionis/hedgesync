@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `search` keeps a copy of your notes in a local cache (SQLite, readable
+  only by you) and downloads only the notes that changed since: HedgeDoc
+  answers an unchanged note with an empty 304, so a search of a large
+  history costs one small request per note. `search --offline` searches the
+  cache without contacting the server, `--no-cache` skips it, and
+  `hedgesync cache status|clear|path` shows or clears it.
+- Library: `download_if_changed` (in `Api`, the blocking and the tokio
+  client), a conditional download by ETag.
+
 ### Fixed
 
 - Windows: commands that wait for changes (`watch`, `share`, ...) missed

@@ -31,6 +31,7 @@ impl Mcp {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hedgesync"));
         cmd.arg("mcp")
             .args(args)
+            .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&cookie_file()).with_file_name("cache"))
             .env("HEDGESYNC_COOKIE_FILE", cookie_file())
             .env_remove("HEDGEDOC_COOKIE")
             .stdin(Stdio::piped())
@@ -238,6 +239,7 @@ impl HttpMcp {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
             .args(["mcp", "--http", "127.0.0.1:0"])
             .args(args)
+            .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&cookie_file()).with_file_name("cache"))
             .env("HEDGESYNC_COOKIE_FILE", cookie_file())
             .env_remove("HEDGEDOC_COOKIE")
             .env_remove("HEDGESYNC_MCP_TOKEN")

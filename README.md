@@ -132,11 +132,14 @@ hedgesync permission https://md.example.com/abc123           # show who can view
 hedgesync permission https://md.example.com/abc123 private   # change it (owner only)
 hedgesync delete https://md.example.com/abc123               # asks you to type the ID
 
-# Your notes (HedgeDoc 1 can only list your history: notes you have opened)
+# Your notes (HedgeDoc 1 can only list your history: notes you have opened).
+# search keeps a private local copy and downloads only notes that changed.
 hedgesync ls https://md.example.com                          # pinned first, then most recent
 hedgesync ls https://md.example.com -t project -s plan -n 10
 hedgesync search https://md.example.com TODO -i              # grep through their text
 hedgesync search https://md.example.com 'v\d+\.\d+' -r -l
+hedgesync search https://md.example.com --offline deadline  # the local copy only
+hedgesync cache status https://md.example.com                # what search keeps locally
 
 # HTTP API (no realtime session)
 hedgesync download https://md.example.com/abc123 -o note.md  # the last saved text

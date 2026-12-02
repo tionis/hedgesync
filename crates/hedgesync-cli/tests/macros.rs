@@ -10,7 +10,9 @@ use hedgesync_testserver::TestServer;
 fn cookie_env(cmd: &mut Command, tag: &str) {
     let dir = std::env::temp_dir().join(format!("hedgesync-macro-test-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    cmd.env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json")).env_remove("HEDGEDOC_COOKIE");
+    cmd.env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&dir.join("cookies.json")).with_file_name("cache"))
+        .env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json"))
+        .env_remove("HEDGEDOC_COOKIE");
 }
 
 fn once(url: &str, args: &[&str]) -> Output {

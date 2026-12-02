@@ -37,6 +37,7 @@ fn start(url: &str, args: &[&str]) -> Running {
         .arg(url)
         .args(["--settle", "0.2"])
         .args(args)
+        .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&dir.join("cookies.json")).with_file_name("cache"))
         .env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json"))
         .env_remove("HEDGEDOC_COOKIE")
         .stdin(Stdio::null())

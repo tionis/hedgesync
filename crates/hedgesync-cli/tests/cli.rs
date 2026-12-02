@@ -48,6 +48,7 @@ fn hedgesync_with(args: &[&str], stdin: Option<&str>, cookies: &std::path::Path,
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hedgesync"));
     cmd.args(args)
         .env_remove("HEDGEDOC_PASSWORD")
+        .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&cookies).with_file_name("cache"))
         .env("HEDGESYNC_COOKIE_FILE", cookies)
         .env_remove("HEDGEDOC_COOKIE")
         .env_remove("HEDGEDOC_HEADERS")
@@ -357,7 +358,38 @@ fn create_list_search_and_history() {
     let run = hedgesync(&with(&["search", s, "absent"]), None).fails();
     assert!(run.stderr().contains("0 of 2 note(s) match"), "{}", run.stderr());
 
-    hedgesync(&with(&["history-delete", &url(&server, &other)]), None).ok();
+    // With a cache (one per cookie store here): the first search fills it,
+    // later ones download only the notes that changed.
+    let jar = cookie_file();
+    let in_jar = |args: &[&str]| hedgesync_with(&with(args), None, &jar, &[]);
+    let run = in_jar(&["search", s, "ship"]).ok();
+    assert!(run.stderr().contains("(2 downloaded, 0 unchanged)"), "{}", run.stderr());
+    let run = in_jar(&["search", s, "ship"]).ok();
+    assert!(run.stderr().contains("(0 downloaded, 2 unchanged)"), "{}", run.stderr());
+    server.edit("plans", "# Plans\nship it today\n");
+    let run = in_jar(&["search", s, "today"]).ok();
+    assert!(run.stderr().contains("(1 downloaded, 1 unchanged)"), "{}", run.stderr());
+    assert!(run.stdout().contains("ship it today"), "{}", run.stdout());
+    let json = in_jar(&["cache", "status", s, "--json"]).ok().json();
+    assert_eq!((json["notes"].as_u64(), json["downloaded"].as_u64()), (Some(2), Some(2)));
+
+    // Offline: the cache alone, with the history's filters.
+    let run = hedgesync_with(&["search", "http://127.0.0.1:9/", "--offline", "x"], None, &jar, &[]).fails();
+    assert!(run.stderr().contains("Nothing cached"), "{}", run.stderr());
+    let json = in_jar(&["search", s, "--offline", "today", "--json"]).ok().json();
+    assert_eq!(json["notes"][0]["id"], "plans");
+    let run = in_jar(&["search", s, "--offline", "--pinned", "nothing"]).fails();
+    assert!(run.stderr().contains("0 of 1 note(s) match"), "{}", run.stderr());
+
+    // A note that leaves the history leaves the cache.
+    in_jar(&["history-delete", &url(&server, &other)]).ok();
+    in_jar(&["search", s, "ship"]).ok();
+    let json = in_jar(&["cache", "status", s, "--json"]).ok().json();
+    assert_eq!(json["notes"], 1);
+    in_jar(&["cache", "clear", s]).ok();
+    let json = in_jar(&["cache", "status", s, "--json"]).ok().json();
+    assert_eq!(json["notes"], 0);
+
     assert_eq!(server.history("u1"), ["plans"]);
     hedgesync(&with(&["history", s, "--clear"]), None).ok();
     assert!(server.history("u1").is_empty());
@@ -424,6 +456,7 @@ impl Background {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
             .args(args)
             .envs(env.iter().copied())
+            .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&cookies).with_file_name("cache"))
             .env("HEDGESYNC_COOKIE_FILE", cookies)
             .env_remove("HEDGEDOC_COOKIE")
             .env_remove("HEDGEDOC_HEADERS")
@@ -745,6 +778,7 @@ fn bridge_speaks_the_editor_protocol() {
     server.add_note("n", "ab");
     let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
         .args(["bridge", &url(&server, "n")])
+        .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&cookie_file()).with_file_name("cache"))
         .env("HEDGESYNC_COOKIE_FILE", cookie_file())
         .env_remove("HEDGEDOC_COOKIE")
         .stdin(Stdio::piped())

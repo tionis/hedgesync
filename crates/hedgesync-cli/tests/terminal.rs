@@ -40,6 +40,7 @@ fn start(url: &str, args: &[&str]) -> Running {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
         .args(["terminal", url, "--shell", "sh"])
         .args(args)
+        .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&dir.join("cookies.json")).with_file_name("cache"))
         .env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json"))
         .env_remove("HEDGEDOC_COOKIE")
         .stdin(Stdio::null())

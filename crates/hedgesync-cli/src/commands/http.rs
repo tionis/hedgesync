@@ -1,6 +1,7 @@
 //! Commands over plain HTTP (no realtime session, except to set a new
 //! note's permission or restore a revision).
 
+use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,6 +19,7 @@ use crate::commands::settings::{check_permission, now_ms};
 use crate::context::{iso_time, note_arg, output, read_file, read_stdin, server_arg, Context, ACK_TIMEOUT};
 use crate::error::{CliError, Result};
 use crate::line_diff::{diff_lines, hunks, prefix, stat, Kind};
+use crate::note_cache::{NoteCache, Outcome};
 
 /// Download a note's saved text over HTTP (no realtime session)
 #[derive(Args)]
@@ -295,7 +297,10 @@ struct HistoryFilter {
 impl HistoryFilter {
     /// History entries filtered and sorted: pinned first, then most recent.
     fn entries(&self, client: &Client, title: Option<&str>) -> Result<Vec<HistoryEntry>> {
-        let mut entries = client.history()?;
+        Ok(self.apply(client.history()?, title))
+    }
+
+    fn apply(&self, mut entries: Vec<HistoryEntry>, title: Option<&str>) -> Vec<HistoryEntry> {
         let tags: Vec<String> = self.tag.iter().map(|t| t.to_lowercase()).collect();
         entries.retain(|e| tags.iter().all(|t| e.tags.iter().any(|tag| tag.to_lowercase() == *t)));
         if self.pinned {
@@ -308,7 +313,7 @@ impl HistoryFilter {
         if let Some(limit) = self.limit.filter(|l| *l > 0) {
             entries.truncate(limit);
         }
-        Ok(entries)
+        entries
     }
 }
 
@@ -397,13 +402,20 @@ impl List {
 
 /// Search the text of your notes
 #[derive(Args)]
-#[command(after_help = "Downloads the notes in your history and prints the lines that match. Notes that
+#[command(after_help = "Searches the notes in your history and prints the lines that match. Notes that
 no longer exist or that you cannot read are skipped. Exits with status 1 when
 nothing matches, like grep.
 
+HedgeDoc has no search of its own, so hedgesync keeps a copy of your notes in a
+local cache (readable only by you) and downloads only the notes that changed
+since the last search; checking the others costs one small request each.
+--offline searches the cache without contacting the server; hedgesync cache
+shows or clears it.
+
 EXAMPLES:
   hedgesync search https://md.example.com TODO
-  hedgesync search https://md.example.com -ri 'meeting (notes|minutes)' -l")]
+  hedgesync search https://md.example.com -ri 'meeting (notes|minutes)' -l
+  hedgesync search https://md.example.com --offline -t project deadline")]
 pub struct Search {
     /// The server's URL
     server: String,
@@ -418,6 +430,12 @@ pub struct Search {
     /// Only list the matching notes
     #[arg(short = 'l', long)]
     files_with_matches: bool,
+    /// Search the local cache only, without contacting the server
+    #[arg(long, conflicts_with = "no_cache")]
+    offline: bool,
+    /// Download every note, and neither read nor update the local cache
+    #[arg(long)]
+    no_cache: bool,
     #[command(flatten)]
     filter: HistoryFilter,
 }
@@ -436,36 +454,23 @@ impl Search {
             .case_insensitive(self.ignore_case)
             .build()
             .map_err(|e| CliError::new(format!("Invalid regular expression: {e}")))?;
-        let client = ctx.client(&server, true)?;
-        let entries = self.filter.entries(&client, None)?;
-        ctx.info(&ctx.paint("2", &format!("Searching {} note(s)...", entries.len())));
-        let hits = Mutex::new(Vec::new());
-        let skipped = AtomicUsize::new(0);
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..6.min(entries.len()) {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(entry) = entries.get(i) else { break };
-                    let Ok(text) = client.download(&entry.id) else {
-                        skipped.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    };
-                    let lines: Vec<(usize, String)> = text
-                        .split('\n')
-                        .enumerate()
-                        .filter(|(_, l)| re.is_match(l))
-                        .map(|(n, l)| (n + 1, l.to_owned()))
-                        .collect();
-                    if !lines.is_empty() {
-                        hits.lock().unwrap().push(Hit { index: i, entry: entry.clone(), lines });
-                    }
-                });
+        let (entries, texts, report) = if self.offline { self.cached(&server)? } else { self.fetched(ctx, &server)? };
+        ctx.info(&ctx.paint("2", &report));
+        let mut hits = Vec::new();
+        let skipped = texts.iter().filter(|t| t.is_none()).count();
+        for (i, (entry, text)) in entries.iter().zip(&texts).enumerate() {
+            let Some(text) = text else { continue };
+            let lines: Vec<(usize, String)> = text
+                .split('\n')
+                .enumerate()
+                .filter(|(_, l)| re.is_match(l))
+                .map(|(n, l)| (n + 1, l.to_owned()))
+                .collect();
+            if !lines.is_empty() {
+                hits.push(Hit { index: i, entry: entry.clone(), lines });
             }
-        });
-        let mut hits = hits.into_inner().unwrap();
+        }
         hits.sort_by_key(|h| h.index);
-        let skipped = skipped.into_inner();
         let notes: Vec<Value> = hits
             .iter()
             .map(|h| {
@@ -500,6 +505,168 @@ impl Search {
         });
         if hits.is_empty() {
             return Err(CliError::silent());
+        }
+        Ok(())
+    }
+}
+
+impl Search {
+    /// The notes from the cache alone.
+    fn cached(&self, server: &str) -> Result<(Vec<HistoryEntry>, Vec<Option<String>>, String)> {
+        let cache = NoteCache::open(server).map_err(CliError::new)?;
+        let mut texts: HashMap<String, Option<String>> = HashMap::new();
+        let mut all = Vec::new();
+        for c in cache.notes().map_err(CliError::new)? {
+            texts.insert(c.entry.id.clone(), c.text);
+            all.push(c.entry);
+        }
+        if all.is_empty() {
+            return Err(CliError::new(format!("Nothing cached for {server}"))
+                .hint(format!("Search once while online: hedgesync search {server} <pattern>")));
+        }
+        let entries = self.filter.apply(all, None);
+        let texts: Vec<Option<String>> = entries.iter().map(|e| texts.remove(&e.id).flatten()).collect();
+        let report = format!("Searching {} cached note(s), offline...", entries.len());
+        Ok((entries, texts, report))
+    }
+
+    /// The notes from the server, downloading only those that changed since
+    /// the cached copy.
+    fn fetched(&self, ctx: &Context, server: &str) -> Result<(Vec<HistoryEntry>, Vec<Option<String>>, String)> {
+        let client = ctx.client(server, true)?;
+        let history = client.history()?;
+        let mut cache = if self.no_cache {
+            None
+        } else {
+            match NoteCache::open(server).and_then(|mut c| c.set_history(&history).map(|()| c)) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    ctx.warn(&format!("Searching without the cache: {e}"));
+                    None
+                }
+            }
+        };
+        let mut copies = match &cache {
+            Some(c) => c.copies().unwrap_or_default(),
+            None => HashMap::new(),
+        };
+        let entries = self.filter.apply(history, None);
+        ctx.info(&ctx.paint("2", &format!("Checking {} note(s)...", entries.len())));
+        let outcomes: Vec<Mutex<Option<Outcome>>> = entries.iter().map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..PARALLEL.min(entries.len()) {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(entry) = entries.get(i) else { break };
+                    let etag = copies.get(&entry.id).and_then(|(etag, _)| etag.as_deref());
+                    let outcome = Outcome::of(client.download_if_changed(&entry.id, etag));
+                    *outcomes[i].lock().unwrap() = Some(outcome);
+                });
+            }
+        });
+        let (mut downloaded, mut unchanged, mut stale) = (0, 0, 0);
+        let mut texts = Vec::with_capacity(entries.len());
+        let mut changes = Vec::new();
+        for (entry, outcome) in entries.iter().zip(outcomes) {
+            let outcome = outcome.into_inner().unwrap().unwrap_or(Outcome::Failed);
+            let text = match &outcome {
+                Outcome::Changed { text, .. } => {
+                    downloaded += 1;
+                    Some(text.clone())
+                }
+                Outcome::Unchanged => {
+                    unchanged += 1;
+                    copies.remove(&entry.id).map(|(_, t)| t)
+                }
+                Outcome::Gone => None,
+                Outcome::Failed => {
+                    let copy = copies.remove(&entry.id).map(|(_, t)| t);
+                    stale += usize::from(copy.is_some());
+                    copy
+                }
+            };
+            texts.push(text);
+            changes.push((entry.id.clone(), outcome));
+        }
+        if let Some(cache) = &mut cache {
+            if let Err(e) = cache.apply(changes) {
+                ctx.warn(&format!("Could not update the cache: {e}"));
+            }
+        }
+        let mut report = format!("Searching {} note(s)", entries.len());
+        if cache.is_some() {
+            report.push_str(&format!(" ({downloaded} downloaded, {unchanged} unchanged"));
+            if stale > 0 {
+                report.push_str(&format!(", {stale} from the cache: the server did not answer"));
+            }
+            report.push(')');
+        }
+        report.push_str("...");
+        Ok((entries, texts, report))
+    }
+}
+
+/// Notes downloaded at once.
+const PARALLEL: usize = 6;
+
+/// Show or clear the local copy of your notes that search uses
+#[derive(Args)]
+#[command(after_help = "search keeps a copy of the notes in your history in a local SQLite file,
+readable only by you, so it only downloads notes that changed. Notes leave it
+when they leave your history or can no longer be read; clear removes a
+server's notes at once (search then downloads them all again).
+HEDGESYNC_CACHE_DIR moves the file.
+
+EXAMPLES:
+  hedgesync cache status https://md.example.com
+  hedgesync cache clear https://md.example.com
+  hedgesync cache path")]
+pub struct Cache {
+    /// What to do
+    #[arg(value_enum)]
+    action: CacheAction,
+    /// The server's URL (status and clear)
+    server: Option<String>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CacheAction {
+    /// How many notes are cached for the server
+    Status,
+    /// Forget the server's cached notes
+    Clear,
+    /// Print where the cache file is
+    Path,
+}
+
+impl Cache {
+    pub fn run(self, ctx: &Context) -> Result<()> {
+        let path = crate::note_cache::path()
+            .ok_or_else(|| CliError::new("No cache directory").hint("Set HEDGESYNC_CACHE_DIR."))?;
+        if let CacheAction::Path = self.action {
+            ctx.result(json!({ "action": "cache-path", "path": path }), || println!("{}", path.display()));
+            return Ok(());
+        }
+        let server = server_arg(self.server.as_deref().ok_or_else(|| {
+            CliError::new("Name the server").hint("e.g. hedgesync cache status https://md.example.com")
+        })?)?;
+        let mut cache = NoteCache::open(&server).map_err(CliError::new)?;
+        match self.action {
+            CacheAction::Status => {
+                let (notes, with_text) = cache.counts().map_err(CliError::new)?;
+                ctx.result(
+                    json!({ "action": "cache-status", "server": server, "path": path, "notes": notes, "downloaded": with_text }),
+                    || println!("{with_text} of {notes} note(s) in your history are cached for {server} ({})", path.display()),
+                );
+            }
+            CacheAction::Clear => {
+                let removed = cache.clear().map_err(CliError::new)?;
+                ctx.result(json!({ "action": "cache-clear", "server": server, "removed": removed }), || {
+                    ctx.info(&ctx.paint("32", &format!("✓ Forgot {removed} cached note(s) for {server}")))
+                });
+            }
+            CacheAction::Path => unreachable!(),
         }
         Ok(())
     }
