@@ -187,6 +187,10 @@ struct State {
     history: HashMap<String, Vec<HistoryItem>>,
     conns: HashMap<String, Conn>,
     counter: u64,
+    /// Login name to (password, account).
+    accounts: HashMap<String, (String, String)>,
+    /// Uploaded images, in order: (file name, content type, bytes).
+    uploads: Vec<(String, String, Vec<u8>)>,
 }
 
 impl State {
@@ -201,11 +205,8 @@ impl State {
     }
 
     fn user(&self, cookie: Option<&str>) -> Option<String> {
-        let cookie = cookie?;
-        cookie.split(';').find_map(|part| {
-            let value = part.trim().strip_prefix("connect.sid=")?;
-            self.sessions.get(value).cloned()
-        })
+        let sid = session_id(cookie)?;
+        self.sessions.get(sid).cloned()
     }
 
     fn create(&mut self, alias: Option<&str>, text: &str, permission: &str, owner: Option<&str>) -> usize {
@@ -309,6 +310,8 @@ impl TestServer {
                 notes: Vec::new(),
                 sessions,
                 history: HashMap::new(),
+                accounts: HashMap::new(),
+                uploads: Vec::new(),
                 conns: HashMap::new(),
                 counter: 0,
             }),
@@ -347,6 +350,27 @@ impl TestServer {
     /// Make `connect.sid=<value>` a session of account `user`.
     pub fn sign_in(&self, value: &str, user: &str) {
         self.state().sessions.insert(value.to_owned(), user.to_owned());
+    }
+
+    /// An account that can log in with `login` (email or LDAP name) and
+    /// `password`; sessions from it belong to `user`.
+    pub fn add_account(&self, login: &str, password: &str, user: &str) {
+        self.state().accounts.insert(login.to_owned(), (password.to_owned(), user.to_owned()));
+    }
+
+    /// Whether the session with this `connect.sid` value is signed in.
+    pub fn is_signed_in(&self, sid: &str) -> bool {
+        self.state().sessions.contains_key(sid)
+    }
+
+    /// The account's history: the note names visited, newest first.
+    pub fn history(&self, user: &str) -> Vec<String> {
+        self.state().history.get(user).map(|h| h.iter().map(|h| h.id.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Images uploaded so far: (file name, content type, bytes).
+    pub fn uploads(&self) -> Vec<(String, String, Vec<u8>)> {
+        self.state().uploads.clone()
     }
 
     /// A freely editable note reachable by `alias`.
@@ -567,6 +591,42 @@ fn respond(stream: &mut TcpStream, status: u16, headers: &[(&str, &str)], body: 
     stream.flush()
 }
 
+/// The `connect.sid` value in a Cookie header.
+fn session_id(cookie: Option<&str>) -> Option<&str> {
+    cookie?.split(';').find_map(|part| part.trim().strip_prefix("connect.sid="))
+}
+
+fn user_token(sid: &str) -> String {
+    format!("token-{sid}")
+}
+
+/// An `application/x-www-form-urlencoded` body or query string.
+fn parse_form(body: &[u8]) -> HashMap<String, String> {
+    String::from_utf8_lossy(body)
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (decode(&k.replace('+', " ")), decode(&v.replace('+', " "))))
+        .collect()
+}
+
+/// The `image` part of a multipart upload: file name, content type, bytes.
+fn parse_upload(req: &Request) -> Option<(String, String, Vec<u8>)> {
+    let boundary = req.headers.get("content-type")?.split("boundary=").nth(1)?.trim().to_owned();
+    let body = &req.body;
+    let find = |hay: &[u8], needle: &[u8], from: usize| {
+        hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+    };
+    let head_end = find(body, b"\r\n\r\n", 0)? + 4;
+    let head = String::from_utf8_lossy(&body[..head_end]);
+    if !head.contains("name=\"image\"") {
+        return None;
+    }
+    let name = head.split("filename=\"").nth(1)?.split('"').next()?.to_owned();
+    let content_type = head.split("Content-Type: ").nth(1)?.lines().next()?.trim().to_owned();
+    let end = find(body, format!("\r\n--{boundary}--").as_bytes(), head_end)?;
+    Some((name, content_type, body[head_end..end].to_vec()))
+}
+
 fn decode(segment: &str) -> String {
     hedgesync_core::note_ref::decode_uri_component(segment).unwrap_or_else(|| segment.to_owned())
 }
@@ -604,11 +664,66 @@ fn route(req: &Request, shared: &Shared) -> Answer {
     let segs: Vec<&str> = segments.iter().map(String::as_str).collect();
     let method = req.method.as_str();
     match (method, segs.as_slice()) {
-        ("GET", ["config"]) => (
-            200,
-            vec![("content-type", "application/javascript".into())],
-            b"window.domain = 'localhost'\nwindow.urlpath = ''\nwindow.version = '1.10.8'\n".to_vec(),
-        ),
+        ("GET", ["config"]) => {
+            let token = session_id(req.headers.get("cookie").map(String::as_str)).map(user_token).unwrap_or_default();
+            let script = format!(
+                "window.domain = 'localhost'\nwindow.urlpath = ''\nwindow.version = '1.10.8'\nwindow.userToken = '{token}'\n"
+            );
+            (200, vec![("content-type", "application/javascript".into())], script.into_bytes())
+        }
+        ("POST", ["login"] | ["auth", "ldap"]) => {
+            let form = parse_form(&req.body);
+            let login = form.get("email").or_else(|| form.get("username")).cloned().unwrap_or_default();
+            let password = form.get("password").cloned().unwrap_or_default();
+            state.counter += 1;
+            let sid = format!("login{}", state.counter);
+            if let Some((expected, account)) = state.accounts.get(&login).cloned() {
+                if expected == password {
+                    state.sessions.insert(sid.clone(), account);
+                }
+            }
+            // HedgeDoc redirects and sets a cookie whether or not it worked.
+            (
+                302,
+                vec![("location", "/".into()), ("set-cookie", format!("connect.sid={sid}; Path=/; HttpOnly"))],
+                Vec::new(),
+            )
+        }
+        ("GET", ["logout"]) => {
+            if let Some(sid) = session_id(req.headers.get("cookie").map(String::as_str)) {
+                state.sessions.remove(sid);
+            }
+            redirect("/".into())
+        }
+        ("GET", ["status"]) => json_answer(json!({
+            "onlineNotes": state.conns.values().map(|c| c.note).collect::<std::collections::HashSet<_>>().len(),
+            "onlineUsers": state.conns.len(),
+            "notesCount": state.notes.iter().filter(|n| !n.deleted).count(),
+            "registeredUsers": state.accounts.len(),
+        })),
+        ("POST", ["uploadimage"]) => match parse_upload(req) {
+            Some((name, content_type, data)) => {
+                state.uploads.push((name.clone(), content_type, data));
+                let host = req.headers.get("host").cloned().unwrap_or_default();
+                json_answer(json!({ "link": format!("http://{host}/uploads/{}-{name}", state.uploads.len()) }))
+            }
+            None => text(400, "Bad Request"),
+        },
+        ("DELETE", ["history", rest @ ..]) if rest.len() <= 1 => {
+            let sid = session_id(req.headers.get("cookie").map(String::as_str));
+            let token_ok = sid.is_some_and(|s| parse_form(req.query.as_bytes()).get("token") == Some(&user_token(s)));
+            match user {
+                Some(u) if token_ok => {
+                    let items = state.history.entry(u).or_default();
+                    match rest {
+                        [id] => items.retain(|h| h.id != *id),
+                        _ => items.clear(),
+                    }
+                    text(200, "OK")
+                }
+                _ => text(403, "Forbidden"),
+            }
+        }
         ("GET", ["me"]) => json_answer(match &user {
             Some(u) => json!({ "status": "ok", "id": u, "name": u }),
             None => json!({ "status": "forbidden" }),
