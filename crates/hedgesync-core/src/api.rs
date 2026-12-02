@@ -402,6 +402,25 @@ impl Api {
         })
     }
 
+    /// The version of a HedgeDoc 2 server (`/api/private/config`); `None`
+    /// for anything else, HedgeDoc 1 included.
+    pub fn hedgedoc2_version(&self) -> Call<Option<String>> {
+        Call::new(self.request("GET", "/api/private/config"), |resp| {
+            if resp.status != 200 {
+                return Ok(None);
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(&resp.body) else { return Ok(None) };
+            let v = &v["version"];
+            if let Some(major) = v["major"].as_u64() {
+                let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                let pre =
+                    v["preRelease"].as_str().filter(|p| !p.is_empty()).map(|p| format!("-{p}")).unwrap_or_default();
+                return Ok(Some(format!("{major}.{}.{}{pre}", n("minor"), n("patch"))));
+            }
+            Ok(v.as_str().filter(|s| s.starts_with("2.")).map(str::to_owned))
+        })
+    }
+
     /// Remove a note from the signed-in account's history; `token` is the
     /// session's `userToken` from [`Api::server_config`].
     pub fn delete_history_entry(&self, note_id: &str, token: &str) -> Call<()> {
@@ -719,6 +738,20 @@ mod tests {
             v6.public_url("n", PublicView::Published).finish(&redirect("http://[::1]:3000/s/x")).unwrap(),
             "http://[::1]:3000/s/x"
         );
+    }
+
+    #[test]
+    fn hedgedoc2_versions() {
+        let api = Api::new("http://h", None);
+        let answer = |status, body: &str| HttpResponse { status, headers: Vec::new(), body: body.as_bytes().to_vec() };
+        let v = |status, body| api.hedgedoc2_version().finish(&answer(status, body)).unwrap();
+        assert_eq!(
+            v(200, r#"{"version":{"major":2,"minor":0,"patch":1,"preRelease":"alpha.3"}}"#).as_deref(),
+            Some("2.0.1-alpha.3")
+        );
+        assert_eq!(v(200, r#"{"version":"2.1.0"}"#).as_deref(), Some("2.1.0"));
+        assert_eq!(v(404, "Not Found"), None);
+        assert_eq!(v(200, "<html>"), None);
     }
 
     #[test]
