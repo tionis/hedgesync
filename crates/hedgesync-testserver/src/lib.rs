@@ -111,6 +111,8 @@ struct Note {
     deleted: bool,
     drop_operations: bool,
     fault: Option<Fault>,
+    authors: Value,
+    authorship: Value,
 }
 
 impl Note {
@@ -228,6 +230,8 @@ impl State {
             deleted: false,
             drop_operations: false,
             fault: None,
+            authors: json!({}),
+            authorship: json!([]),
         });
         self.notes.len() - 1
     }
@@ -263,7 +267,7 @@ impl State {
         let n = &self.notes[note];
         json!({
             "title": n.title(), "permission": n.permission, "owner": n.owner,
-            "lastchangeuser": null, "authors": {}, "authorship": [],
+            "lastchangeuser": null, "authors": n.authors, "authorship": n.authorship,
             "createtime": n.created, "updatetime": n.updated, "docmaxlength": 100000,
         })
     }
@@ -450,6 +454,16 @@ impl TestServer {
     pub fn add_revision(&self, name: &str, time: i64, text: &str) {
         let i = self.index(name);
         self.state().notes[i].revisions.push((time, text.to_owned()));
+    }
+
+    /// Set the authorship HedgeDoc sends with `refresh`: `authors` maps
+    /// user IDs to profiles, `authorship` is a list of
+    /// `[userId, start, end, createdAt, updatedAt]`. Not kept up to date.
+    pub fn set_authorship(&self, name: &str, authors: Value, authorship: Value) {
+        let i = self.index(name);
+        let mut state = self.state();
+        state.notes[i].authors = authors;
+        state.notes[i].authorship = authorship;
     }
 
     /// Delete the note as its owner would: sessions get `delete` and are dropped.

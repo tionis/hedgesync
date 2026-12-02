@@ -115,3 +115,23 @@ fn owner_only_notes_are_not_editable_by_other_accounts() {
     assert!(!stranger.can_edit());
     assert_eq!(stranger.set_text("y").unwrap_err().kind(), ErrorKind::Forbidden);
 }
+
+#[test]
+fn authorship_arrives_with_the_note_info() {
+    let server = TestServer::start();
+    server.add_note("n", "abcdef");
+    server.set_authorship(
+        "n",
+        serde_json::json!({ "u1": { "name": "Ann", "color": "#f00", "photo": "" } }),
+        serde_json::json!([["u1", 0, 3, 10, 20], [null, 3, 6, 30, 40]]),
+    );
+    let live = client(&server, None).open("n").unwrap();
+    let info = live.note_info();
+    assert_eq!(info.authors.len(), 1);
+    assert_eq!(info.authors[0].name, "Ann");
+    assert_eq!(info.authors[0].photo, None);
+    assert_eq!(info.authorship.len(), 2);
+    assert_eq!(info.authorship[0].user_id.as_deref(), Some("u1"));
+    assert_eq!((info.authorship[1].start, info.authorship[1].end, info.authorship[1].updated), (3, 6, Some(40)));
+    assert_eq!(info.authorship[1].user_id, None);
+}

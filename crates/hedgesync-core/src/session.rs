@@ -124,6 +124,66 @@ pub struct NoteInfo {
     pub owner: Option<String>,
     pub last_change_user: Option<String>,
     pub update_time: Option<i64>,
+    /// Accounts that wrote parts of the note.
+    pub authors: Vec<Author>,
+    /// Who wrote which part, as the server saw it when it sent this
+    /// (HedgeDoc sends it again only on reconnects; edits since then are
+    /// not reflected).
+    pub authorship: Vec<AuthorshipSpan>,
+}
+
+/// An account that wrote part of a note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Author {
+    pub user_id: String,
+    pub name: String,
+    pub color: Option<String>,
+    pub photo: Option<String>,
+}
+
+/// A range of the note written by one account (`None`: anonymous), in
+/// UTF-16 code units; times in milliseconds since the epoch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthorshipSpan {
+    pub user_id: Option<String>,
+    pub start: usize,
+    pub end: usize,
+    pub created: Option<i64>,
+    pub updated: Option<i64>,
+}
+
+fn parse_authors(d: &Value) -> Vec<Author> {
+    let mut authors: Vec<Author> = d["authors"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, p)| {
+            let s = |k: &str| p[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            Author { user_id: id.clone(), name: s("name").unwrap_or_default(), color: s("color"), photo: s("photo") }
+        })
+        .collect();
+    authors.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    authors
+}
+
+fn parse_authorship(d: &Value) -> Vec<AuthorshipSpan> {
+    d["authorship"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|span| {
+            let span = span.as_array()?;
+            let n = |i: usize| span.get(i).and_then(Value::as_u64).map(|v| v as usize);
+            let t = |i: usize| span.get(i).and_then(Value::as_i64);
+            Some(AuthorshipSpan {
+                user_id: span.first().and_then(Value::as_str).map(str::to_owned),
+                start: n(1)?,
+                end: n(2)?,
+                created: t(3),
+                updated: t(4),
+            })
+        })
+        .collect()
 }
 
 /// How local edits pending at a reconnect were reconciled with the server.
@@ -654,6 +714,8 @@ impl Session {
                     owner: s("owner"),
                     last_change_user: s("lastchangeuser"),
                     update_time: d["updatetime"].as_i64(),
+                    authors: parse_authors(&d),
+                    authorship: parse_authorship(&d),
                 };
                 self.events.push_back(Event::NoteInfo(self.info.clone()));
                 if self.refresh_deadline.take().is_some() {
