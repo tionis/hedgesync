@@ -181,6 +181,91 @@ impl Drop for TempDir {
 
 /// The note in a temp file: every save is merged into the note, and once
 /// more when the editor exits. Returns the editor's exit status.
+/// Whether an editor command runs Neovim (by the program's name).
+pub fn is_neovim(editor: &str) -> bool {
+    let editor = editor.trim();
+    let program = match editor.chars().next() {
+        Some(q @ ('"' | '\'')) => editor[1..].split(q).next().unwrap_or_default(),
+        _ => editor.split_whitespace().next().unwrap_or_default(),
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    name == "nvim" || name == "nvim.exe"
+}
+
+/// A plugin directory to load if the user's config does not load one: the
+/// installed copy (refreshed if it is an unedited copy from another
+/// version), else a copy unpacked into the cache.
+fn plugin_dir_for_session(ctx: &Context) -> Result<PathBuf> {
+    use crate::commands::editor::{self, State};
+    let installed = editor::default_dir();
+    let info = editor::inspect(&installed);
+    let changed = !info.edited.is_empty() || !info.missing.is_empty();
+    match info.state {
+        State::Current => return Ok(installed),
+        State::Outdated if !changed => {
+            editor::install(&installed, false, &editor::lazy_spec_file(&installed, true), None)?;
+            ctx.info(&ctx.paint("2", &format!("Updated the installed Neovim plugin to {}", env!("CARGO_PKG_VERSION"))));
+            return Ok(installed);
+        }
+        State::Outdated => {
+            // The user changed it; plain Neovim loads it from the package directory anyway.
+            ctx.info(&ctx.paint(
+                "2",
+                "Using your locally changed Neovim plugin (hedgesync editor nvim install --force restores it)",
+            ));
+            return Ok(installed);
+        }
+        State::Missing | State::Unmanaged => {}
+    }
+    let all: String = editor::NVIM_PLUGIN_FILES.iter().map(|(p, c)| format!("{p}\0{c}\0")).collect();
+    let base = if cfg!(windows) {
+        editor::env_dir("LOCALAPPDATA").unwrap_or_else(|| editor::home().join("AppData/Local"))
+    } else {
+        editor::env_dir("XDG_CACHE_HOME").unwrap_or_else(|| editor::home().join(".cache"))
+    };
+    let dir = base.join("hedgesync").join(format!(
+        "nvim-plugin-{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        &editor::sha256(all.as_bytes())[..12]
+    ));
+    if editor::inspect(&dir).state != State::Current {
+        editor::install(&dir, true, "", None)?;
+    }
+    Ok(dir)
+}
+
+fn lua_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Neovim with the plugin, running `hedge` (Hedge open <url>, Hedge browse).
+/// A session given is kept alive meanwhile (--new needs its final text).
+fn edit_live(ctx: &Context, editor: &str, hedge: &str, mut live: Option<&mut LiveSession>) -> Result<u8> {
+    let dir = plugin_dir_for_session(ctx)?;
+    // After the user's config: load the plugin unless it already did
+    // (lazy.nvim resets the runtimepath, so --cmd would be too early).
+    let load = format!(
+        "lua if vim.fn.exists(':Hedge') ~= 2 then vim.opt.rtp:prepend({}); vim.cmd('runtime plugin/hedgesync.lua') end",
+        lua_string(&dir.to_string_lossy())
+    );
+    let me = std::env::current_exe().map_err(|e| CliError::new(format!("Cannot find this binary: {e}")))?;
+    let cmd = json!([me]).to_string();
+    let mut child = spawn_editor(editor, &["-c", &load, "-c", hedge], &[("HEDGESYNC_CMD", &cmd)])?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        match live.as_deref_mut() {
+            // Errors are reported when the session is used afterwards.
+            Some(l) => {
+                let _ = l.next_event(Some(Instant::now() + POLL));
+            }
+            None => std::thread::sleep(POLL),
+        }
+    };
+    editor_status(editor, status)
+}
+
 fn edit_file(ctx: &Context, editor: &str, live: &mut LiveSession) -> Result<u8> {
     let dir = TempDir::new("hedgesync-edit-")?;
     let name: String = live.note_id().chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
@@ -275,13 +360,22 @@ pub fn without_done(text: &str) -> String {
 /// Open a note in your editor
 #[derive(Args)]
 #[command(after_help = "USAGE:
-  hedgesync edit <url> [--editor <cmd>]
+  hedgesync edit <url> [--editor <cmd>] [--no-live]
+  hedgesync edit [<server-url>]                Browse your notes (Neovim)
   hedgesync edit --new [<server-url>] <file>   Write a file together
 
-Opens the note in --editor, $VISUAL or $EDITOR (default: nvim), in a temp
-file. Each save is merged into the note, keeping edits others made
-meanwhile, and once more when the editor exits. Changes others make are not
-shown in the file (hedgesync share does that).
+Opens the note in --editor, $VISUAL or $EDITOR (default: nvim).
+
+Neovim edits live, keystroke by keystroke, through the bundled plugin
+(:Hedge open <url>): others' edits and cursors appear as they type. If your
+config does not load the plugin, the installed copy (hedgesync editor nvim
+install) is loaded, or one unpacked into the cache. Without a note, Neovim
+opens the list of your notes (:Hedge browse).
+
+Other editors (and Neovim with --no-live) get a temp file. Each save is
+merged into the note, keeping edits others made meanwhile, and once more
+when the editor exits. Changes others make are not shown in the file
+(hedgesync share does that).
 
 --new makes a note from <file> (on that server, or your saved login's),
 prints its link for others to join, and opens it like any note. When the
@@ -301,12 +395,15 @@ EXAMPLES:
   # A commit message written together
   GIT_EDITOR='hedgesync edit --new --delete-after' git commit")]
 pub struct Edit {
-    /// The note's URL; with --new, [<server-url>] <file>
-    #[arg(required = true, num_args = 1..=2, value_name = "TARGET")]
+    /// The note's URL (or a server, to browse); with --new, [<server-url>] <file>
+    #[arg(num_args = 0..=2, value_name = "TARGET")]
     targets: Vec<String>,
     /// The editor command line (may include arguments)
     #[arg(short, long, value_name = "CMD")]
     editor: Option<String>,
+    /// Edit a temp file in Neovim too, instead of live
+    #[arg(long)]
+    no_live: bool,
     /// Create a note from a file and write the result back to it
     #[arg(long)]
     new: bool,
@@ -323,16 +420,41 @@ pub struct Edit {
 
 impl Edit {
     pub fn run(self, ctx: &Context) -> Result<()> {
+        let usage = "hedgesync edit [<note-url> | <server-url>] [--editor <cmd>]";
         let editor = choose_editor(self.editor.as_deref());
+        let live_editor = is_neovim(&editor) && !self.no_live;
         let code = if self.new {
-            self.edit_new(ctx, &editor)?
+            self.edit_new(ctx, &editor, live_editor)?
         } else {
             if self.targets.len() > 1 {
-                return Err(CliError::new("edit takes one note URL").hint("Usage: hedgesync edit <url>"));
+                return Err(CliError::new("edit takes one note URL").hint(format!("Usage: {usage}")));
             }
-            let note = note_arg(&self.targets[0])?;
-            let mut live = ctx.open(&note)?;
-            edit_file(ctx, &editor, &mut live)?
+            // No note: browse your notes (on that server, or the saved login's).
+            let server = match self.targets.first() {
+                None => Some(String::new()),
+                Some(t) => server_only(t),
+            };
+            if let Some(server) = server {
+                if !live_editor {
+                    return Err(CliError::new("Which note?")
+                        .hint(format!("Browsing notes needs Neovim (the plugin). Usage: {usage}")));
+                }
+                edit_live(ctx, &editor, format!("Hedge browse {server}").trim_end(), None)?
+            } else {
+                let note = note_arg(&self.targets[0])?;
+                let mut live = ctx.open(&note)?;
+                if live_editor {
+                    // Opened first, to fail here with the CLI's messages rather than in an empty editor.
+                    if !live.can_edit() {
+                        if let Some(r) = read_only_reason(&live.note_info().permission, live.server_url()) {
+                            ctx.warn(&format!("Read-only: {r}"));
+                        }
+                    }
+                    edit_live(ctx, &editor, &format!("Hedge open {}", note.url()), Some(&mut live))?
+                } else {
+                    edit_file(ctx, &editor, &mut live)?
+                }
+            }
         };
         if code != 0 {
             return Err(CliError::exit(code));
@@ -340,9 +462,10 @@ impl Edit {
         Ok(())
     }
 
-    fn edit_new(&self, ctx: &Context, editor: &str) -> Result<u8> {
+    fn edit_new(&self, ctx: &Context, editor: &str, live_editor: bool) -> Result<u8> {
         let usage = "hedgesync edit --new [<server-url>] <file> [--wait] [--delete-after]";
         let (server, file) = match self.targets.as_slice() {
+            [] => return Err(CliError::new("Which file?").hint(format!("Usage: {usage}"))),
             [file] => (default_server(usage)?, file),
             [server, file] => {
                 let s = server_only(server).ok_or_else(|| {
@@ -376,6 +499,8 @@ impl Edit {
                     return Err(e.into());
                 }
             }
+        } else if live_editor {
+            edit_live(ctx, editor, &format!("Hedge open {url}"), Some(&mut live))?
         } else {
             edit_file(ctx, editor, &mut live)?
         };
@@ -530,6 +655,16 @@ impl Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neovim_by_program_name() {
+        assert!(is_neovim("nvim"));
+        assert!(is_neovim("/usr/bin/nvim -u NONE"));
+        assert!(is_neovim("\"C:\\Program Files\\Neovim\\bin\\nvim.exe\" --clean"));
+        assert!(!is_neovim("vim"));
+        assert!(!is_neovim("code --wait"));
+        assert!(!is_neovim("nvim-qt"));
+    }
 
     #[test]
     fn done_lines() {

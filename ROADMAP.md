@@ -44,8 +44,8 @@ regular use, so all of them get ported before the TypeScript CLI goes:
   for GIT_EDITOR), `exec` (redesigned: pipe the note through a command, the
   output merged back), `mirror` (with filters), `share`, `clip`, `serve`.
   A tokio client in the core runs the commands that hold several inputs.
-- [ ] Editors: `bridge` (the Neovim plugin's protocol), `editor` install, and
-  `edit` live in Neovim (until then Neovim gets the temp file too).
+- [x] Editors: `bridge` (the Neovim plugin's protocol), `editor` install
+  (the plugin embedded in the binary), and `edit` live in Neovim.
 - [ ] Agents: `mcp` (stdio, Streamable HTTP, OAuth with IndieAuth), `agent`
   setup, `assistant`.
 - [ ] The rest: `macro`, `transform` (pandoc), `terminal`, `prank`.

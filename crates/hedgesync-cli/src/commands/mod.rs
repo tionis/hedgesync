@@ -3,6 +3,7 @@
 mod auth;
 mod bridge;
 mod clip;
+mod editor;
 pub mod files;
 pub mod http;
 mod live;
@@ -58,6 +59,7 @@ pub enum Command {
     Clip(clip::Clip),
     Serve(serve::Serve),
     Bridge(bridge::Bridge),
+    Editor(editor::Editor),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -100,5 +102,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Clip(c) => c.run(ctx),
         Command::Serve(c) => c.run(ctx),
         Command::Bridge(c) => c.run(ctx),
+        Command::Editor(c) => c.run(ctx),
     }
 }

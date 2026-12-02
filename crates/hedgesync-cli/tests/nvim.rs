@@ -148,3 +148,40 @@ fn neovim_concurrent_editing_converges() {
         session(&nvim, seed, 250, 150);
     }
 }
+
+/// `hedgesync edit` starts Neovim with the plugin (unpacked into the cache,
+/// since --clean loads no config) and `:Hedge open`.
+#[test]
+fn edit_opens_the_note_live_in_neovim() {
+    let Some(nvim) = nvim() else {
+        eprintln!("nvim not found; skipped");
+        return;
+    };
+    let server = TestServer::start();
+    server.add_note("live", "hello");
+    let dir = std::env::temp_dir().join(format!("hedgesync-nvim-edit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = "lua vim.defer_fn(function() \
+        local hs = require(\"hedgesync\"); local buf = vim.api.nvim_get_current_buf(); \
+        vim.wait(10000, function() local s = hs.session(buf); return s and s.loaded end, 20); \
+        vim.api.nvim_buf_set_lines(buf, -1, -1, false, { \"from nvim\" }); \
+        hs.close_all(5000); vim.cmd(\"qa!\") end, 50)";
+    let editor = format!("{} --headless --clean -n -c '{script}'", nvim.display());
+    let out = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+        .args(["edit", &format!("{}/live", server.url()), "--editor", &editor])
+        .env("HOME", &dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json"))
+        .env_remove("HEDGEDOC_COOKIE")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(server.text("live").unwrap(), "hello\nfrom nvim");
+    let cached = std::fs::read_dir(dir.join("cache/hedgesync")).unwrap().count();
+    assert_eq!(cached, 1, "the plugin was unpacked into the cache");
+    let _ = std::fs::remove_dir_all(&dir);
+}
