@@ -83,3 +83,108 @@ pub fn has(program: &str) -> bool {
         p.is_file() || (cfg!(windows) && p.with_extension("exe").is_file())
     })
 }
+
+/// A command's process group (it runs with `process_group(0)` on unix):
+/// killed with everything it started when dropped, unless taken.
+pub struct ProcessGroup(pub Option<u32>);
+
+impl ProcessGroup {
+    pub fn kill(&mut self) {
+        let Some(pid) = self.0.take() else { return };
+        #[cfg(unix)]
+        // SAFETY: signalling the process group created for the command.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGTERM);
+        }
+        #[cfg(not(unix))]
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).status();
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Environment variable that carries placeholder `name`.
+pub fn placeholder_env(name: &str) -> String {
+    format!("HS_{}", name.to_uppercase())
+}
+
+/// A command template with `{NAME}` placeholders as a command line plus
+/// environment. Values come from notes, which collaborators control, so
+/// they never become command text: each placeholder turns into a quoted
+/// variable reference (bare `{1}` -> `"${HS_1}"`, inside double quotes
+/// `${HS_1}`, inside single quotes `'"${HS_1}"'`) and the value goes in the
+/// environment. Only names in `values` are replaced; a backslash escapes the
+/// next character outside single quotes, as in sh.
+pub fn render_template(template: &str, values: &[(&str, &str)]) -> (String, Vec<(String, String)>) {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+    let mut env = Vec::new();
+    let mut out = String::new();
+    let mut quote = Quote::None;
+    let mut rest = template;
+    while let Some(ch) = rest.chars().next() {
+        let len = ch.len_utf8();
+        if ch == '\\' && quote != Quote::Single && rest.len() > 1 {
+            let next = rest[1..].chars().next().unwrap();
+            out.push(ch);
+            out.push(next);
+            rest = &rest[1 + next.len_utf8()..];
+            continue;
+        }
+        if ch == '\'' && quote != Quote::Double {
+            quote = if quote == Quote::Single { Quote::None } else { Quote::Single };
+        } else if ch == '"' && quote != Quote::Single {
+            quote = if quote == Quote::Double { Quote::None } else { Quote::Double };
+        } else if ch == '{' {
+            let name_len = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len() - 1);
+            let name = &rest[1..1 + name_len];
+            let closed = rest[1 + name_len..].starts_with('}');
+            if let (true, false, Some((_, value))) = (closed, name.is_empty(), values.iter().find(|(n, _)| *n == name))
+            {
+                let var = placeholder_env(name);
+                if !env.iter().any(|(k, _): &(String, String)| *k == var) {
+                    env.push((var.clone(), (*value).to_owned()));
+                }
+                let reference = format!("${{{var}}}");
+                match quote {
+                    Quote::Double => out.push_str(&reference),
+                    Quote::Single => out.push_str(&format!("'\"{reference}\"'")),
+                    Quote::None => out.push_str(&format!("\"{reference}\"")),
+                }
+                rest = &rest[name_len + 2..];
+                continue;
+            }
+        }
+        out.push(ch);
+        rest = &rest[len..];
+    }
+    (out, env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn templates_pass_values_through_the_environment() {
+        let (cmd, env) =
+            render_template(r#"echo {1} "x {DOC} y" 'a {1} b' \{1} {NOPE} {}"#, &[("1", "$(rm -rf /)"), ("DOC", "d")]);
+        assert_eq!(cmd, r#"echo "${HS_1}" "x ${HS_DOC} y" 'a '"${HS_1}"' b' \{1} {NOPE} {}"#);
+        assert_eq!(env, [("HS_1".to_owned(), "$(rm -rf /)".to_owned()), ("HS_DOC".to_owned(), "d".to_owned())]);
+        #[cfg(unix)]
+        {
+            let mut c = command(&cmd);
+            c.envs(env);
+            let out = run(c, b"", Duration::from_secs(5)).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), "$(rm -rf /) x d y a $(rm -rf /) b {1} {NOPE} {}\n");
+        }
+    }
+}

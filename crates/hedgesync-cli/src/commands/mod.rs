@@ -9,6 +9,7 @@ mod editor;
 pub mod files;
 pub mod http;
 mod live;
+mod macros;
 mod mcp;
 mod mirror;
 mod note;
@@ -68,6 +69,7 @@ pub enum Command {
     Agent(agent::Agent),
     Assistant(assistant::Assistant),
     Transform(transform::Transform),
+    Macro(macros::Macros),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -115,5 +117,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Agent(c) => c.run(ctx),
         Command::Assistant(c) => c.run(ctx),
         Command::Transform(c) => c.run(ctx),
+        Command::Macro(c) => c.run(ctx),
     }
 }

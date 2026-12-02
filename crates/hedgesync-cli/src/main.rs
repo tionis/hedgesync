@@ -12,6 +12,7 @@ mod frontmatter;
 mod interrupt;
 mod jsregex;
 mod line_diff;
+mod macro_engine;
 mod mcp;
 mod note_assistant;
 mod sections;

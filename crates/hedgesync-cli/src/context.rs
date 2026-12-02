@@ -187,6 +187,16 @@ impl Context {
         Ok(self.async_client(&note.server_url, cookie)?.open(&note.note_id).await?)
     }
 
+    /// Open a realtime session on the tokio client that will edit the note:
+    /// fails early without permission.
+    pub async fn open_async_for_edit(&self, note: &NoteRef) -> Result<AsyncSession> {
+        let live = self.open_async(note, None).await?;
+        if !live.can_edit() {
+            return Err(no_edit_permission(&live.note_info().permission, &note.server_url));
+        }
+        Ok(live)
+    }
+
     /// Open a realtime session to a note.
     pub fn open(&self, note: &NoteRef) -> Result<LiveSession> {
         self.info(&self.paint("2", &format!("Connecting to {}...", note.url())));
@@ -216,14 +226,17 @@ impl Context {
     pub fn open_for_edit(&self, note: &NoteRef) -> Result<LiveSession> {
         let live = self.open(note)?;
         if !live.can_edit() {
-            let permission = live.note_info().permission.clone();
-            let mut e = CliError::new(format!("No edit permission for this note (permission: {permission})"));
-            e.hint = read_only_reason(&permission, &note.server_url);
-            e.data = serde_json::json!({ "kind": "forbidden", "permission": permission });
-            return Err(e);
+            return Err(no_edit_permission(&live.note_info().permission, &note.server_url));
         }
         Ok(live)
     }
+}
+
+fn no_edit_permission(permission: &str, server_url: &str) -> CliError {
+    let mut e = CliError::new(format!("No edit permission for this note (permission: {permission})"));
+    e.hint = read_only_reason(permission, server_url);
+    e.data = serde_json::json!({ "kind": "forbidden", "permission": permission });
+    e
 }
 
 /// The cookie store, if there is a place for it.

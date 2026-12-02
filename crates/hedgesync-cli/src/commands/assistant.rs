@@ -7,7 +7,7 @@ use clap::Args;
 use tokio_util::sync::CancellationToken;
 
 use crate::agents::{seconds, AgentArgs};
-use crate::context::{note_arg, read_only_reason, Context};
+use crate::context::{note_arg, Context};
 use crate::error::{CliError, Result};
 use crate::note_assistant::{Assistant as Runner, Ended, Options, Report};
 
@@ -82,13 +82,7 @@ impl Assistant {
             .build()
             .map_err(|e| CliError::new(format!("Could not start the runtime: {e}")))?;
         rt.block_on(async move {
-            let mut live = ctx.open_async(&note, None).await?;
-            if !live.can_edit() {
-                let permission = live.note_info().permission.clone();
-                let mut e = CliError::new(format!("No edit permission for this note (permission: {permission})"));
-                e.hint = read_only_reason(&permission, &note.server_url);
-                return Err(e);
-            }
+            let mut live = ctx.open_async_for_edit(&note).await?;
             let permission = live.note_info().permission.clone();
             if allow.is_empty() && (permission == "freely" || permission == "editable") {
                 ctx.warn(&format!(

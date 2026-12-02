@@ -190,28 +190,6 @@ impl Drop for TempDir {
     }
 }
 
-/// Kills a command and everything it started.
-struct Killer(Option<u32>);
-
-impl Killer {
-    fn kill(&mut self) {
-        let Some(pid) = self.0.take() else { return };
-        #[cfg(unix)]
-        // SAFETY: signalling the process group we created for the command.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGTERM);
-        }
-        #[cfg(not(unix))]
-        let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).status();
-    }
-}
-
-impl Drop for Killer {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
 impl Agent {
     /// Streams the answer into `out`; Err says why it failed. Stops early
     /// (Ok) when `cancel` fires or `out` is closed.
@@ -265,7 +243,7 @@ async fn run_command(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start the agent ({command}): {e}"))?;
-    let mut killer = Killer(child.id());
+    let mut killer = crate::shell::ProcessGroup(child.id());
     let input = format!("{}\n\n{}\n", system_prompt(&req.name), user_prompt(req));
     let mut stdin = child.stdin.take().unwrap();
     tokio::spawn(async move {
