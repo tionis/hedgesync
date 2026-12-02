@@ -40,9 +40,12 @@ regular use, so all of them get ported before the TypeScript CLI goes:
   cookies), `logout`, `sessions`, and the HTTP commands (`list`, `search`,
   `download`, `create`, `upload`, `publish`, `revisions`, `me`, `export`,
   `history`, `pin`/`unpin`, `history-delete`, `status`).
-- [ ] Live editing: `watch`, `edit` (editor and stdin), `exec` (redesigned),
-  `mirror`, `share`, `clip`, `serve`.
-- [ ] Editors: `bridge` (the Neovim plugin's protocol), `editor` install.
+- [x] Live editing: `watch`, `edit` (any editor through a temp file; `--new`
+  for GIT_EDITOR), `exec` (redesigned: pipe the note through a command, the
+  output merged back), `mirror` (with filters), `share`, `clip`, `serve`.
+  A tokio client in the core runs the commands that hold several inputs.
+- [ ] Editors: `bridge` (the Neovim plugin's protocol), `editor` install, and
+  `edit` live in Neovim (until then Neovim gets the temp file too).
 - [ ] Agents: `mcp` (stdio, Streamable HTTP, OAuth with IndieAuth), `agent`
   setup, `assistant`.
 - [ ] The rest: `macro`, `transform` (pandoc), `terminal`, `prank`.

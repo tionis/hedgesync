@@ -705,3 +705,21 @@ fn serve_writes_into_notes() {
     assert_eq!(status, 200);
     assert_eq!(server.text("ops").unwrap(), "replaced\n");
 }
+
+#[test]
+fn exec_pipes_the_text_through_a_command() {
+    let server = TestServer::start();
+    server.add_note("n", "b\na\nb\n");
+    let u = url(&server, "n");
+    let run = hedgesync(&["exec", &u, "--dry-run", "--", "sort", "-u"], None).ok();
+    assert!(run.stdout().contains("@@ -1,4 +1,3 @@\n-b\n a\n"), "{}", run.stdout());
+    assert_eq!(server.text("n").unwrap(), "b\na\nb\n");
+    hedgesync(&["exec", &u, "--", "sort", "-u"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "a\nb\n");
+    hedgesync(&["exec", &u, "tr a-z A-Z"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "A\nB\n");
+    let run = hedgesync(&["exec", &u, "exit 2"], None).fails();
+    assert!(run.stderr().contains("exited with 2"), "{}", run.stderr());
+    hedgesync(&["exec", &u, "true"], None).fails();
+    assert_eq!(server.text("n").unwrap(), "A\nB\n");
+}

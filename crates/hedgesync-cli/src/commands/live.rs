@@ -1,4 +1,4 @@
-//! Commands that stay connected: watch.
+//! Commands on a live session: watch, exec.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -197,5 +197,98 @@ impl Watch {
                 Event::Ready { .. } | Event::Synchronized => {}
             }
         }
+    }
+}
+
+/// Pipe a note's text through a command; its output becomes the note
+#[derive(Args)]
+#[command(after_help = "The command gets the note's text on stdin; what it prints becomes the note's
+text. The change is merged three-way, so edits others make while the command
+runs are kept. Nothing is written when the command fails (or prints nothing,
+unless --allow-empty). One argument is run by the shell; more are run as a
+program with arguments. The command sees HEDGESYNC_NOTE_URL.
+
+EXAMPLES:
+  hedgesync exec https://md.example.com/abc -- sort -u
+  hedgesync exec https://md.example.com/abc 'sed s/colour/color/g' --dry-run
+  hedgesync exec https://md.example.com/abc -- pandoc -f markdown -t gfm")]
+pub struct Exec {
+    /// The note's URL
+    url: String,
+    /// The command (one argument: a shell command line)
+    #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+    /// Show the change as a diff instead of making it
+    #[arg(short = 'n', long)]
+    dry_run: bool,
+    /// Kill the command after this many seconds
+    #[arg(long, value_name = "SECONDS", default_value_t = 300)]
+    timeout: u64,
+    /// Accept empty output (which empties the note)
+    #[arg(long)]
+    allow_empty: bool,
+}
+
+impl Exec {
+    pub fn run(self, ctx: &Context) -> Result<()> {
+        use crate::line_diff::{diff_lines, hunks, prefix, stat, Kind};
+        let note = note_arg(&self.url)?;
+        let mut live = if self.dry_run { ctx.open(&note)? } else { ctx.open_for_edit(&note)? };
+        let base = live.text().to_owned();
+        let mut cmd = match self.command.as_slice() {
+            [line] => crate::shell::command(line),
+            [program, args @ ..] => {
+                let mut c = std::process::Command::new(program);
+                c.args(args);
+                c
+            }
+            [] => unreachable!("clap requires a command"),
+        };
+        cmd.env("HEDGESYNC_NOTE_URL", note.url());
+        let out = crate::shell::run(cmd, base.as_bytes(), Duration::from_secs(self.timeout))
+            .map_err(|e| CliError::new(format!("The command {e}; the note is unchanged")))?;
+        let new = String::from_utf8(out)
+            .map_err(|_| CliError::new("The command printed something that is not UTF-8; the note is unchanged"))?;
+        if new.is_empty() && !base.is_empty() && !self.allow_empty {
+            return Err(CliError::new("The command printed nothing; the note is unchanged")
+                .hint("Pass --allow-empty to empty the note."));
+        }
+        let d = diff_lines(&base, &new);
+        let (added, removed) = stat(&d);
+        if self.dry_run {
+            let hs = hunks(&d, 3);
+            let data = json!({ "action": "exec", "dryRun": true, "added": added, "removed": removed,
+                "hunks": hs.iter().map(|h| h.to_json()).collect::<Vec<_>>() });
+            ctx.result(data, || {
+                if hs.is_empty() {
+                    ctx.info("No change");
+                }
+                for h in &hs {
+                    println!("{}", ctx.paint_stdout("36", &h.header()));
+                    for l in &h.lines {
+                        let line = format!("{}{}", prefix(l.kind), l.text);
+                        match l.kind {
+                            Kind::Added => println!("{}", ctx.paint_stdout("32", &line)),
+                            Kind::Removed => println!("{}", ctx.paint_stdout("31", &line)),
+                            Kind::Same => println!("{line}"),
+                        }
+                    }
+                }
+            });
+            return Ok(());
+        }
+        let merged = live.merge(&base, &new)?;
+        live.flush(crate::context::ACK_TIMEOUT)?;
+        let data =
+            json!({ "action": "exec", "added": added, "removed": removed, "mergedOthers": merged.merged_others });
+        ctx.result(data, || {
+            if added + removed == 0 {
+                ctx.info("No change");
+            } else {
+                let others = if merged.merged_others { ", merged with edits made meanwhile" } else { "" };
+                ctx.info(&ctx.paint("32", &format!("✓ Note updated: +{added} -{removed} lines{others}")));
+            }
+        });
+        Ok(())
     }
 }
