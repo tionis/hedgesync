@@ -4,9 +4,12 @@ mod browser_cookies;
 mod commands;
 mod context;
 mod error;
+mod filters;
 mod frontmatter;
 mod interrupt;
+mod jsregex;
 mod line_diff;
+mod shell;
 
 use std::process::ExitCode;
 

@@ -562,3 +562,49 @@ fn share_syncs_both_ways() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+/// Wait until `f` holds (5 s at most).
+fn eventually(what: &str, f: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !f() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn mirror_one_way_with_filters() {
+    let server = TestServer::start();
+    server.add_note("gm", "# Mill\n<!-- gm -->\nThe miller is the cult leader.\n<!-- /gm -->\nThe door is locked.\n");
+    server.add_note("players", "");
+    let m = Background::start(&[
+        "mirror",
+        &url(&server, "gm"),
+        &url(&server, "players"),
+        "--strip",
+        "gm",
+        "--demote",
+        "--json",
+    ]);
+    m.wait_for(|l| l.contains("\"ready\""));
+    assert_eq!(server.text("players").unwrap(), "## Mill\nThe door is locked.\n");
+    server.edit("gm", "# Mill\n<!-- gm -->\nThe miller is the cult leader.\n<!-- /gm -->\nThe door is open.\n");
+    eventually("the change arrives", || server.text("players").unwrap() == "## Mill\nThe door is open.\n");
+}
+
+#[test]
+fn mirror_both_ways_merges() {
+    let server = TestServer::start();
+    server.add_note("a", "one\n");
+    server.add_note("b", "");
+    let m = Background::start(&["mirror", &url(&server, "a"), &url(&server, "b"), "-b", "--json"]);
+    m.wait_for(|l| l.contains("\"ready\""));
+    assert_eq!(server.text("b").unwrap(), "one\n");
+    server.edit("b", "one\ntwo\n");
+    eventually("target edits reach the source", || server.text("a").unwrap() == "one\ntwo\n");
+    server.edit("a", "zero\none\ntwo\n");
+    server.edit("b", "one\ntwo\nthree\n");
+    eventually("both edits kept", || {
+        server.text("a").unwrap() == "zero\none\ntwo\nthree\n" && server.text("b").unwrap() == "zero\none\ntwo\nthree\n"
+    });
+}

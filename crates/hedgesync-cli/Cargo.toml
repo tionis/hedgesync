@@ -12,7 +12,8 @@ name = "hedgesync"
 path = "src/main.rs"
 
 [dependencies]
-hedgesync-core = { path = "../hedgesync-core" }
+hedgesync-core = { path = "../hedgesync-core", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "signal", "sync"] }
 url = { workspace = true }
 ctrlc = { version = "3", features = ["termination"] }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }

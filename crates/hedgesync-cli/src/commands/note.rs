@@ -8,11 +8,12 @@ use hedgesync_core::blocking::LiveSession;
 use hedgesync_core::session::NoteInfo;
 use hedgesync_core::text::{byte_index, utf16_len};
 use hedgesync_core::TextOperation;
-use regex::{NoExpand, Regex, RegexBuilder};
+use regex::{NoExpand, Regex};
 use serde_json::{json, Value};
 
 use crate::context::{input, iso_time, note_arg, output, read_file, Context, ACK_TIMEOUT};
 use crate::error::{CliError, Result};
+use crate::jsregex::{self, js_replacement};
 
 /// Print a note's current text (live, including edits not yet saved)
 #[derive(Args)]
@@ -322,22 +323,9 @@ impl Replace {
     pub fn run(self, ctx: &Context) -> Result<()> {
         let note = note_arg(&self.url)?;
         let mut all = self.all;
-        let mut builder =
-            RegexBuilder::new(&if self.regex { self.search.clone() } else { regex::escape(&self.search) });
-        for flag in self.flags.as_deref().unwrap_or("").chars() {
-            match flag {
-                'i' => builder.case_insensitive(true),
-                'm' => builder.multi_line(true),
-                's' => builder.dot_matches_new_line(true),
-                'g' => {
-                    all = true;
-                    &mut builder
-                }
-                'u' => &mut builder,
-                other => return Err(CliError::new(format!("Unknown flag '{other}'")).hint("Flags: i, m, s, g")),
-            };
-        }
-        let pattern = builder.build().map_err(|e| CliError::new(format!("Invalid regular expression: {e}")))?;
+        let source = if self.regex { self.search.clone() } else { regex::escape(&self.search) };
+        let (pattern, global) = jsregex::build(&source, self.flags.as_deref().unwrap_or(""))?;
+        all |= global;
         let mut live = ctx.open_for_edit(&note)?;
         let doc = live.text().to_owned();
         let limit = if all { usize::MAX } else { 1 };
@@ -359,54 +347,6 @@ fn replace<R: regex::Replacer>(pattern: &Regex, doc: &str, limit: usize, rep: R)
     } else {
         pattern.replacen(doc, limit, rep).into_owned()
     }
-}
-
-/// A JavaScript replacement string ($1, $&, $<name>, $$) in the regex
-/// crate's syntax (${1}, ${0}, ${name}, $$).
-fn js_replacement(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '$' {
-            out.push(c);
-            continue;
-        }
-        match chars.peek().copied() {
-            Some('$') => {
-                chars.next();
-                out.push_str("$$");
-            }
-            Some('&') => {
-                chars.next();
-                out.push_str("${0}");
-            }
-            Some(d) if d.is_ascii_digit() => {
-                let mut n = String::new();
-                while let Some(d) = chars.peek().copied().filter(char::is_ascii_digit) {
-                    n.push(d);
-                    chars.next();
-                    if n.len() == 2 {
-                        break;
-                    }
-                }
-                out.push_str(&format!("${{{n}}}"));
-            }
-            Some('<') => {
-                let rest: String = chars.clone().collect();
-                match rest.find('>') {
-                    Some(end) => {
-                        out.push_str(&format!("${{{}}}", &rest[1..end]));
-                        for _ in 0..=end {
-                            chars.next();
-                        }
-                    }
-                    None => out.push_str("$$"),
-                }
-            }
-            _ => out.push_str("$$"),
-        }
-    }
-    out
 }
 
 /// Print or replace one line (counted from 0)

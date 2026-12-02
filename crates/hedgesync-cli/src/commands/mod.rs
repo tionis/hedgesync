@@ -4,6 +4,7 @@ mod auth;
 mod files;
 pub mod http;
 mod live;
+mod mirror;
 mod note;
 pub mod settings;
 
@@ -49,6 +50,7 @@ pub enum Command {
     Watch(live::Watch),
     Edit(files::Edit),
     Share(files::Share),
+    Mirror(mirror::Mirror),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -86,5 +88,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Watch(c) => c.run(ctx),
         Command::Edit(c) => c.run(ctx),
         Command::Share(c) => c.run(ctx),
+        Command::Mirror(c) => c.run(ctx),
     }
 }

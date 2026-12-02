@@ -9,6 +9,7 @@ use clap::Args;
 use hedgesync_core::blocking::{Client, ClientConfig, LiveSession};
 use hedgesync_core::cookie_store::{self, CookieStore};
 use hedgesync_core::note_ref::{normalize_server_url, parse_note_url, NoteRef};
+use hedgesync_core::tokio_client::{AsyncClient, AsyncSession};
 use serde_json::{Map, Value};
 
 use crate::error::{CliError, Result};
@@ -156,14 +157,33 @@ impl Context {
         self.cookie.clone()
     }
 
-    pub fn client_with_cookie(&self, server_url: &str, cookie: Option<String>) -> Result<Client> {
+    pub fn client_config(&self, server_url: &str, cookie: Option<String>) -> ClientConfig {
         let mut config = ClientConfig::new(server_url);
         config.cookie = cookie;
         config.headers = self.headers.clone();
         if !self.reconnect {
             config.reconnect = None;
         }
-        Ok(Client::new(config)?)
+        config
+    }
+
+    pub fn client_with_cookie(&self, server_url: &str, cookie: Option<String>) -> Result<Client> {
+        Ok(Client::new(self.client_config(server_url, cookie))?)
+    }
+
+    /// A tokio client; `cookie` overrides the one --cookie or the store gives.
+    pub fn async_client(&self, server_url: &str, cookie: Option<String>) -> Result<AsyncClient> {
+        let cookie = match cookie {
+            Some(c) => Some(c),
+            None => self.cookie_for(server_url)?,
+        };
+        Ok(AsyncClient::new(self.client_config(server_url, cookie))?)
+    }
+
+    /// Open a realtime session on the tokio client.
+    pub async fn open_async(&self, note: &NoteRef, cookie: Option<String>) -> Result<AsyncSession> {
+        self.info(&self.paint("2", &format!("Connecting to {}...", note.url())));
+        Ok(self.async_client(&note.server_url, cookie)?.open(&note.note_id).await?)
     }
 
     /// Open a realtime session to a note.
