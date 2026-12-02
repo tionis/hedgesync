@@ -212,7 +212,7 @@ pub struct Upload {
     url_only: bool,
 }
 
-fn image_type(path: &std::path::Path) -> &'static str {
+pub fn image_type(path: &std::path::Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",

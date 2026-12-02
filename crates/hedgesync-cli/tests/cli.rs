@@ -415,9 +415,14 @@ struct Background {
 
 impl Background {
     fn start(args: &[&str]) -> Self {
+        Self::start_with(args, &cookie_file(), &[])
+    }
+
+    fn start_with(args: &[&str], cookies: &std::path::Path, env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
             .args(args)
-            .env("HEDGESYNC_COOKIE_FILE", cookie_file())
+            .envs(env.iter().copied())
+            .env("HEDGESYNC_COOKIE_FILE", cookies)
             .env_remove("HEDGEDOC_COOKIE")
             .env_remove("HEDGEDOC_HEADERS")
             .env("NO_COLOR", "1")
@@ -587,7 +592,7 @@ fn mirror_one_way_with_filters() {
         "--json",
     ]);
     m.wait_for(|l| l.contains("\"ready\""));
-    assert_eq!(server.text("players").unwrap(), "## Mill\nThe door is locked.\n");
+    eventually("the initial copy", || server.text("players").unwrap() == "## Mill\nThe door is locked.\n");
     server.edit("gm", "# Mill\n<!-- gm -->\nThe miller is the cult leader.\n<!-- /gm -->\nThe door is open.\n");
     eventually("the change arrives", || server.text("players").unwrap() == "## Mill\nThe door is open.\n");
 }
@@ -599,7 +604,7 @@ fn mirror_both_ways_merges() {
     server.add_note("b", "");
     let m = Background::start(&["mirror", &url(&server, "a"), &url(&server, "b"), "-b", "--json"]);
     m.wait_for(|l| l.contains("\"ready\""));
-    assert_eq!(server.text("b").unwrap(), "one\n");
+    eventually("the initial copy", || server.text("b").unwrap() == "one\n");
     server.edit("b", "one\ntwo\n");
     eventually("target edits reach the source", || server.text("a").unwrap() == "one\ntwo\n");
     server.edit("a", "zero\none\ntwo\n");
@@ -607,4 +612,48 @@ fn mirror_both_ways_merges() {
     eventually("both edits kept", || {
         server.text("a").unwrap() == "zero\none\ntwo\nthree\n" && server.text("b").unwrap() == "zero\none\ntwo\nthree\n"
     });
+}
+
+#[test]
+fn clip_copy_paste_and_watch() {
+    let server = TestServer::start();
+    let cookies = cookie_file();
+    let run = |args: &[&str], stdin: Option<&str>| hedgesync_with(args, stdin, &cookies, &[]);
+    let json = run(&["clip", "setup", server.url(), "-c", "connect.sid=good", "--json"], None).ok().json();
+    let note = json["url"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert_eq!(server.permission(&note), "private");
+    run(&["clip", "setup", server.url(), "-c", "connect.sid=good"], None).fails();
+
+    let good = ["-c", "connect.sid=good"];
+    run(&[&["clip"][..], &good].concat(), Some("first\n")).ok();
+    run(&[&["clip", "copy", "second", "entry"][..], &good].concat(), None).ok();
+    let paste = run(&[&["clip", "paste"][..], &good].concat(), None).ok();
+    assert_eq!(paste.stdout(), "second entry\n");
+    let paste = run(&[&["clip", "paste", "2"][..], &good].concat(), None).ok();
+    assert_eq!(paste.stdout(), "first\n");
+    let list = run(&[&["clip", "list", "--json"][..], &good].concat(), None).ok().json();
+    assert_eq!(list["entries"].as_array().unwrap().len(), 2);
+
+    // watch, with a file standing in for the system clipboard.
+    let board = cookies.with_file_name("board.txt");
+    std::fs::write(&board, "").unwrap();
+    let b = board.to_str().unwrap();
+    let copy_cmd = format!("cat > '{b}'");
+    let paste_cmd = format!("cat '{b}'");
+    let env = [
+        ("HEDGESYNC_CLIP_COPY_CMD", copy_cmd.as_str()),
+        ("HEDGESYNC_CLIP_PASTE_CMD", paste_cmd.as_str()),
+        ("HEDGESYNC_CLIP_TYPES_CMD", "echo text/plain"),
+    ];
+    let _watch = Background::start_with(
+        &["clip", "watch", "--to-clipboard", "--from-clipboard", "--interval", "250", "-c", "connect.sid=good"],
+        &cookies,
+        &env,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::write(&board, "from this machine").unwrap();
+    eventually("the clipboard reaches the note", || server.text(&note).unwrap().contains("from this machine"));
+    let text = server.text(&note).unwrap();
+    server.edit(&note, &text.replacen("\n## ", "\n## phone\n\nfrom the phone\n\n## ", 1));
+    eventually("the note reaches the clipboard", || std::fs::read_to_string(&board).unwrap() == "from the phone");
 }

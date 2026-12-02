@@ -1,6 +1,7 @@
 //! hedgesync: a command-line client for HedgeDoc 1.
 
 mod browser_cookies;
+mod clip_note;
 mod commands;
 mod context;
 mod error;
@@ -10,6 +11,7 @@ mod interrupt;
 mod jsregex;
 mod line_diff;
 mod shell;
+mod system_clipboard;
 
 use std::process::ExitCode;
 

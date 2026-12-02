@@ -23,16 +23,22 @@ pub fn command(line: &str) -> Command {
 /// Run `line` with `input` on stdin; its stdout, or why it failed
 /// ("exited with 3: <first stderr line>", "timed out after 10s").
 pub fn pipe(line: &str, input: &str, timeout: Duration) -> Result<String, String> {
-    let mut child = command(line)
+    let out = run(command(line), input.as_bytes(), timeout)?;
+    String::from_utf8(out).map_err(|_| "printed something that is not UTF-8".to_owned())
+}
+
+/// Run a command with `input` on stdin; its stdout, or why it failed.
+pub fn run(mut cmd: Command, input: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
     let mut stdin = child.stdin.take().unwrap();
-    let input = input.to_owned();
+    let input = input.to_vec();
     let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
+        let _ = stdin.write_all(&input);
     });
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -66,5 +72,14 @@ pub fn pipe(line: &str, input: &str, timeout: Duration) -> Result<String, String
         let first = stderr.trim().lines().next().map(|l| format!(": {l}")).unwrap_or_default();
         return Err(format!("exited with {code}{first}"));
     }
-    String::from_utf8(stdout).map_err(|_| "printed something that is not UTF-8".to_owned())
+    Ok(stdout)
+}
+
+/// Whether a program is on the PATH.
+pub fn has(program: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else { return false };
+    std::env::split_paths(&path).any(|dir| {
+        let p = dir.join(program);
+        p.is_file() || (cfg!(windows) && p.with_extension("exe").is_file())
+    })
 }

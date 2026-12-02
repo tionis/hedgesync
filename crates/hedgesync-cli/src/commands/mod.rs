@@ -1,7 +1,8 @@
 //! The commands, one module per group.
 
 mod auth;
-mod files;
+mod clip;
+pub mod files;
 pub mod http;
 mod live;
 mod mirror;
@@ -51,6 +52,7 @@ pub enum Command {
     Edit(files::Edit),
     Share(files::Share),
     Mirror(mirror::Mirror),
+    Clip(clip::Clip),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -89,5 +91,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Edit(c) => c.run(ctx),
         Command::Share(c) => c.run(ctx),
         Command::Mirror(c) => c.run(ctx),
+        Command::Clip(c) => c.run(ctx),
     }
 }

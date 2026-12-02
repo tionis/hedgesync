@@ -237,8 +237,17 @@ pub fn now_ms() -> i64 {
 }
 
 /// HH:MM:SS (UTC) of a time in milliseconds.
+/// The time of day in the local time zone (HH:MM:SS).
 pub fn clock_time(ms: i64) -> String {
-    iso_time(ms)[11..19].to_owned()
+    local_time(ms, "%H:%M:%S")
+}
+
+/// A time in the local time zone, formatted with strftime directives.
+pub fn local_time(ms: i64, format: &str) -> String {
+    match jiff::Timestamp::from_millisecond(ms) {
+        Ok(t) => t.to_zoned(jiff::tz::TimeZone::system()).strftime(format).to_string(),
+        Err(_) => iso_time(ms),
+    }
 }
 
 /// List a note's authors and how much each wrote
