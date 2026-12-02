@@ -52,3 +52,12 @@ regular use, so all of them get ported before the TypeScript CLI goes:
   the Rust binaries, npm publishing stops, README, docs and the Agent Skill
   describe the Rust CLI. Release 3.0.0 together with (or after) the
   Obsidian plugin's WASM release, and push the skill changes with it.
+
+## Later
+
+- [ ] A JavaScript package on npm (as `hedgesync` 4.0.0): the WASM core
+  plus the host code the Obsidian plugin has (`src/hedgedoc/`: WebSocket,
+  timers, HTTP, cookies), for Node, browsers and bundlers. Only once a
+  second JavaScript host needs it; until then the plugin vendors the WASM
+  build (`scripts/vendor-wasm.sh`). The npm package `hedgesync` (2.x) is
+  deprecated, pointing at the release binaries.
