@@ -85,7 +85,9 @@ fn set_append_prepend() {
     let u = url(&server, "n");
     hedgesync(&["append", &u, "end", "line"], None).ok();
     assert_eq!(server.text("n").unwrap(), "middle\nend line");
-    hedgesync(&["prepend", &u, "-f", "/dev/stdin"], Some("start😀\n")).ok();
+    let file = cookie_file().with_file_name("prepend.txt");
+    std::fs::write(&file, "start😀\n").unwrap();
+    hedgesync(&["prepend", &u, "-f", file.to_str().unwrap()], None).ok();
     assert_eq!(server.text("n").unwrap(), "start😀\nmiddle\nend line");
     let json = hedgesync(&["set", &u, "--json"], Some("new text")).ok().json();
     assert_eq!(json["changed"], true);

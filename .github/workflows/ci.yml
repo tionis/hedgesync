@@ -102,8 +102,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Every test binary, so one platform failure doesn't hide the others.
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   rust-binaries:
     name: Rust binary (${{ matrix.asset }})
