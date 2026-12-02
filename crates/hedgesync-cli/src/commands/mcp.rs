@@ -8,6 +8,7 @@ use rmcp::ServiceExt;
 
 use crate::context::{note_arg, server_arg, Context};
 use crate::error::{CliError, Result};
+use crate::mcp::http::{is_loopback, parse_listen, HttpOptions};
 use crate::mcp::server::Server;
 use crate::mcp::tools::{group_names, Group, ToolOptions, Tools};
 
@@ -16,6 +17,10 @@ use crate::mcp::tools::{group_names, Group, ToolOptions, Tools};
 #[command(after_help = "Speaks MCP on stdin/stdout, for agents such as Claude Code:
 
   claude mcp add hedgesync -- hedgesync mcp --server https://md.example.com
+
+or over HTTP (--http, Streamable HTTP at /mcp), for agents elsewhere and
+hosted ones. Without --token the server only listens on loopback, and only
+answers requests for localhost (no web page can reach it).
 
 Edits go through live sessions, like a person typing: they merge with
 concurrent edits, appear in everyone's editor at once, and the agent's cursor
@@ -39,7 +44,10 @@ EXAMPLES:
   # An agent that may only read and comment on the team's planning note
   claude mcp add planning -- hedgesync mcp --note https://md.example.com/plan
   # Read-only access to everything in your history
-  claude mcp add hedgedoc -- hedgesync mcp -s https://md.example.com --read-only")]
+  claude mcp add hedgedoc -- hedgesync mcp -s https://md.example.com --read-only
+  # Over HTTP, for scripts that know the token
+  hedgesync mcp --http 8788 --token \"$(openssl rand -hex 24)\"
+  claude mcp add --transport http hedgedoc http://127.0.0.1:8788/mcp")]
 pub struct Mcp {
     /// Default server for listing, searching and creating notes
     #[arg(short, long, value_name = "URL")]
@@ -54,6 +62,17 @@ pub struct Mcp {
     /// listed, and no notes can be created
     #[arg(long, value_name = "URL")]
     note: Vec<String>,
+    /// Serve Streamable HTTP at /mcp here instead of stdio ([<host>:]<port>,
+    /// host default 127.0.0.1)
+    #[arg(long, value_name = "ADDR")]
+    http: Option<String>,
+    /// With --http: require this bearer token
+    #[arg(long, value_name = "TOKEN", env = "HEDGESYNC_MCP_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    /// With --http: where clients reach the server, e.g. behind a reverse
+    /// proxy: https://mcp.example.com (an origin)
+    #[arg(long, value_name = "URL")]
+    public_url: Option<String>,
 }
 
 impl Mcp {
@@ -93,6 +112,13 @@ impl Mcp {
 
     pub fn run(self, ctx: &Context) -> Result<()> {
         let options = self.tool_options()?;
+        if self.http.is_none() && self.public_url.is_some() {
+            return Err(CliError::new("--public-url goes with --http"));
+        }
+        let http = match &self.http {
+            None => None,
+            Some(spec) => Some(self.http_options(spec, &options)?),
+        };
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -101,6 +127,9 @@ impl Mcp {
         quiet.quiet = true; // stdout is the protocol; connection messages would only clutter stderr
         rt.block_on(async move {
             let tools = Tools::new(quiet, options);
+            if let Some(http) = http {
+                return serve_http(ctx, tools, http).await;
+            }
             let server = Server::new(tools.clone(), None, false);
             // One connection on stdio; it ends when the agent closes stdin.
             let running = server
@@ -114,4 +143,36 @@ impl Mcp {
             Ok(())
         })
     }
+
+    fn http_options(&self, spec: &str, options: &ToolOptions) -> Result<HttpOptions> {
+        let (host, port) = parse_listen(spec).ok_or_else(|| {
+            CliError::new(format!("Invalid --http \"{spec}\"")).hint("Use --http <port> or --http <host>:<port>")
+        })?;
+        let token = self.token.clone().filter(|t| !t.is_empty());
+        if token.is_none() && !is_loopback(&host) {
+            return Err(CliError::new(format!("Refusing to serve {host} without authentication"))
+                .hint("Add --token <secret>, or listen on 127.0.0.1"));
+        }
+        if let Some(p) = &self.public_url {
+            let url = url::Url::parse(p).map_err(|_| CliError::new(format!("Invalid --public-url \"{p}\"")))?;
+            if url.scheme() != "https" && !url.host_str().is_some_and(is_loopback) {
+                return Err(CliError::new("--public-url must use https (except on localhost)"));
+            }
+        }
+        Ok(HttpOptions { host, port, public_url: self.public_url.clone(), token, groups: options.groups.clone() })
+    }
+}
+
+async fn serve_http(ctx: &Context, tools: std::sync::Arc<Tools>, options: HttpOptions) -> Result<()> {
+    let auth = if options.token.is_some() { " (bearer token)" } else { " (no authentication, this machine only)" };
+    let groups: Vec<&str> = options.groups.iter().map(|g| g.name()).collect();
+    let running = crate::mcp::http::serve(tools.clone(), options).await.map_err(CliError::new)?;
+    ctx.info(&format!("MCP server at {}{auth}", running.url));
+    let notes =
+        tools.allowed_notes.as_ref().map(|n| format!("; notes: {}", n.iter().cloned().collect::<Vec<_>>().join(", ")));
+    ctx.info(&format!("Tools: {}{}. Ctrl+C stops.", groups.join(", "), notes.unwrap_or_default()));
+    let _ = tokio::signal::ctrl_c().await;
+    running.close().await;
+    tools.close_all().await;
+    Ok(())
 }

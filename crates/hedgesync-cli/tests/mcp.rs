@@ -226,3 +226,110 @@ fn limited_servers() {
     assert!(!error, "{text}");
     assert_eq!(structured["results"][0]["matches"][0]["text"], "note a");
 }
+
+/// `hedgesync mcp --http` on a free port; its endpoint URL.
+struct HttpMcp {
+    child: Child,
+    url: String,
+}
+
+impl HttpMcp {
+    fn start(args: &[&str]) -> HttpMcp {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+            .args(["mcp", "--http", "127.0.0.1:0"])
+            .args(args)
+            .env("HEDGESYNC_COOKIE_FILE", cookie_file())
+            .env_remove("HEDGEDOC_COOKIE")
+            .env_remove("HEDGESYNC_MCP_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let url = loop {
+            let line = lines.next().expect("the server printed its URL").unwrap();
+            if let Some(rest) = line.strip_prefix("MCP server at ") {
+                break rest.split(' ').next().unwrap().to_owned();
+            }
+        };
+        std::thread::spawn(move || for _ in lines {});
+        HttpMcp { child, url }
+    }
+
+    /// POST one JSON-RPC message; the status and the JSON reply (from JSON
+    /// or the last SSE data line).
+    fn post(&self, body: Value, headers: &[(&str, &str)]) -> (u16, Value) {
+        let client = reqwest::blocking::Client::new();
+        let mut req = client
+            .post(&self.url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .body(body.to_string());
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = req.send().unwrap();
+        let status = res.status().as_u16();
+        let text = res.text().unwrap();
+        let json = serde_json::from_str(&text).unwrap_or_else(|_| {
+            text.lines()
+                .rev()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .find_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+                .unwrap_or(Value::Null)
+        });
+        (status, json)
+    }
+
+    fn tool_names(&self, headers: &[(&str, &str)]) -> Vec<String> {
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } });
+        let (status, reply) = self.post(init, headers);
+        assert_eq!(status, 200, "{reply}");
+        let (status, reply) = self.post(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), headers);
+        assert_eq!(status, 200, "{reply}");
+        reply["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+impl Drop for HttpMcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn http_on_loopback_without_auth() {
+    let mcp = HttpMcp::start(&[]);
+    assert!(mcp.tool_names(&[]).contains(&"read_note".to_owned()));
+    // A page that got the name rebound to 127.0.0.1 sends its own host.
+    let (status, _) =
+        mcp.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[("host", "evil.example")]);
+    assert!(status >= 400, "foreign host answered with {status}");
+}
+
+#[test]
+fn http_with_a_token() {
+    let mcp = HttpMcp::start(&["--token", "s3cret", "--read-only"]);
+    let (status, reply) = mcp.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]);
+    assert_eq!(status, 401, "{reply}");
+    let (status, _) =
+        mcp.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[("authorization", "Bearer wrong")]);
+    assert_eq!(status, 401);
+    let names = mcp.tool_names(&[("authorization", "Bearer s3cret")]);
+    assert_eq!(names, ["list_notes", "search_notes", "read_note", "wait_for_change"]);
+}
+
+#[test]
+fn http_refuses_public_interfaces_without_auth() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+        .args(["mcp", "--http", "0.0.0.0:0"])
+        .env_remove("HEDGESYNC_MCP_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("without authentication"));
+}

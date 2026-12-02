@@ -39,6 +39,11 @@ fn invalid(message: impl Into<String>) -> ErrorData {
     ErrorData::invalid_params(message.into(), None)
 }
 
+/// The tool groups an HTTP request may use (from its token), put into the
+/// request's extensions by the auth layer.
+#[derive(Clone)]
+pub struct Scopes(pub Vec<Group>);
+
 /// One server instance (one per connection; the tool pool can be shared).
 #[derive(Clone)]
 pub struct Server {
@@ -68,6 +73,20 @@ impl Server {
 
     fn has_prompt(&self) -> bool {
         self.has("wait_for_change") && self.has("edit_note")
+    }
+
+    /// The tools this request may use: over HTTP, limited by its token's scopes.
+    fn scoped(&self, context: &RequestContext<RoleServer>) -> Vec<&ToolDef> {
+        let scopes = context.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<Scopes>());
+        self.enabled.iter().filter(|t| scopes.is_none_or(|s| s.0.contains(&t.group))).collect()
+    }
+
+    fn scoped_has(&self, context: &RequestContext<RoleServer>, name: &str) -> bool {
+        self.scoped(context).iter().any(|t| t.name == name)
+    }
+
+    fn scoped_prompt(&self, context: &RequestContext<RoleServer>) -> bool {
+        self.scoped_has(context, "wait_for_change") && self.scoped_has(context, "edit_note")
     }
 
     /// Unpin what legacy subscriptions pinned (the connection ended).
@@ -122,9 +141,10 @@ impl ServerHandler for Server {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(model(json!({ "tools": self.enabled.iter().map(Self::tool_json).collect::<Vec<_>>() })))
+        let tools: Vec<Value> = self.scoped(&context).into_iter().map(Self::tool_json).collect();
+        Ok(model(json!({ "tools": tools })))
     }
 
     async fn call_tool(
@@ -132,7 +152,7 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let Some(tool) = self.enabled.iter().find(|t| t.name == request.name) else {
+        let Some(tool) = self.scoped(&context).into_iter().find(|t| t.name == request.name) else {
             return Err(invalid(format!("Unknown tool: {}", request.name)));
         };
         let args = request.arguments.map(Value::Object).unwrap_or_else(|| json!({}));
@@ -167,9 +187,9 @@ impl ServerHandler for Server {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        if !self.has("read_note") {
+        if !self.scoped_has(&context, "read_note") {
             return Ok(model(json!({ "resources": [] })));
         }
         let notes: Vec<(String, String)> = match self.tools.history(None).await {
@@ -204,9 +224,9 @@ impl ServerHandler for Server {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if !self.has("read_note") {
+        if !self.scoped_has(&context, "read_note") {
             return Err(invalid("Notes cannot be read on this server"));
         }
         let (url, title, text) = self.tools.text(&request.uri).await.map_err(|e| invalid(e.0))?;
@@ -322,9 +342,9 @@ impl ServerHandler for Server {
     async fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let prompts = if self.has_prompt() {
+        let prompts = if self.scoped_prompt(&context) {
             json!([{
                 "name": "work_in_note", "title": "Work with people in a note",
                 "description": "Stay in a HedgeDoc note and do what people ask for in it, e.g. when they write \"@agent please summarize this\".",
@@ -342,9 +362,9 @@ impl ServerHandler for Server {
     async fn get_prompt(
         &self,
         request: GetPromptRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        if request.name != "work_in_note" || !self.has_prompt() {
+        if request.name != "work_in_note" || !self.scoped_prompt(&context) {
             return Err(invalid(format!("Unknown prompt: {}", request.name)));
         }
         let arg = |k: &str| request.arguments.as_ref().and_then(|a| a.get(k)).and_then(|v| v.as_str()).unwrap_or("");
