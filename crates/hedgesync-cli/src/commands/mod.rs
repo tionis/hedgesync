@@ -7,6 +7,7 @@ mod editor;
 pub mod files;
 pub mod http;
 mod live;
+mod mcp;
 mod mirror;
 mod note;
 mod serve;
@@ -60,6 +61,7 @@ pub enum Command {
     Serve(serve::Serve),
     Bridge(bridge::Bridge),
     Editor(editor::Editor),
+    Mcp(mcp::Mcp),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -103,5 +105,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Serve(c) => c.run(ctx),
         Command::Bridge(c) => c.run(ctx),
         Command::Editor(c) => c.run(ctx),
+        Command::Mcp(c) => c.run(ctx),
     }
 }
