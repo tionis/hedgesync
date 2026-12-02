@@ -28,3 +28,10 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = "debuginfo"
+
+# The release binaries (CI builds them with --profile dist).
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

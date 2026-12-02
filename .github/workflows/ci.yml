@@ -180,6 +180,82 @@ jobs:
           path: dist/release/
           retention-days: 30
 
+  rust-binaries:
+    name: Rust binary (${{ matrix.asset }})
+    # Slow (LTO) builds: on tags, and when run by hand to try a release.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: rust
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Asset names are those of the TypeScript releases, so self-update
+          # in either CLI finds them. Linux binaries are static (musl).
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, asset: hedgesync-linux-x64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: hedgesync-linux-arm64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: hedgesync-darwin-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, asset: hedgesync-darwin-x64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: hedgesync-windows-x64.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: musl C compiler (ring and SQLite are built from C)
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --profile dist --locked -p hedgesync-cli --target ${{ matrix.target }}
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/dist/hedgesync
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/hedgesync-cli/Cargo.toml | head -1)
+          [ "$("$bin" --version | tr -d '\r')" = "$version" ] || { echo "::error::--version is not $version"; exit 1; }
+          "$bin" bridge --info
+          "$bin" editor nvim install --dir "$RUNNER_TEMP/nvim-plugin" -q
+          "$bin" editor nvim status --dir "$RUNNER_TEMP/nvim-plugin"
+          mkdir -p out && cp "$bin" "out/${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-${{ matrix.asset }}
+          path: out/
+          retention-days: 7
+
+  rust-release-files:
+    name: Rust binaries and checksums
+    runs-on: ubuntu-latest
+    needs: rust-binaries
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rust-hedgesync-*
+          merge-multiple: true
+          path: dist/release
+
+      - name: Checksums
+        run: |
+          cd dist/release
+          # The name the TypeScript self-update picks on musl systems.
+          cp hedgesync-linux-x64 hedgesync-linux-x64-musl
+          chmod +x hedgesync-linux-* hedgesync-darwin-*
+          sha256sum hedgesync-* > checksums.txt && cat checksums.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hedgesync-rust-binaries
+          path: dist/release/
+          retention-days: 30
+
   publish-npm:
     name: Publish to npm
     runs-on: ubuntu-latest

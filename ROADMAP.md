@@ -49,5 +49,9 @@ regular use, so all of them get ported before the TypeScript CLI goes:
 - [x] Agents: `mcp` (stdio, Streamable HTTP, OAuth with IndieAuth), `agent`
   setup, `assistant` (command and OpenAI-compatible agents).
 - [x] The rest: `macro`, `transform` (pandoc), `terminal`, `prank`.
-- [ ] Distribution: release binaries, `self-update`; then retire the
-  TypeScript CLI and the npm package (after the plugin's WASM release).
+- [x] Distribution: `self-update`, and CI jobs that build the release
+  binaries (static on Linux; the TypeScript releases' asset names, so
+  either CLI's `self-update` finds them) on tags and by hand.
+- [ ] Retire the TypeScript CLI and the npm package, after the Obsidian
+  plugin's WASM release: the release publishes the Rust binaries, npm
+  publishing stops, README, docs and the Agent Skill describe the Rust CLI.
