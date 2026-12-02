@@ -441,7 +441,9 @@ impl LiveSession {
             std::thread::sleep(wait);
             return;
         };
-        if let Some(s) = self.cancel.socket.lock().unwrap().as_ref() {
+        // On the stream tungstenite reads from: on Windows, a timeout set
+        // through the cancel handle's duplicated socket may not apply to it.
+        if let Some(s) = tcp_stream(ws) {
             let _ = s.set_read_timeout(Some(wait));
         }
         match ws.read() {
@@ -552,6 +554,15 @@ impl LiveSession {
             }
             Err(HandshakeError::Interrupted(_)) => Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out")),
         }
+    }
+}
+
+/// The TCP stream under a websocket, plain or TLS.
+fn tcp_stream(ws: &WebSocket<MaybeTlsStream<TcpStream>>) -> Option<&TcpStream> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => Some(s),
+        MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
+        _ => None,
     }
 }
 
