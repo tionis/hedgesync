@@ -543,7 +543,8 @@ impl LiveSession {
         // handle's duplicate socket does not wake a blocked read).
         stream.set_nonblocking(true).map_err(|e| Error::new(ErrorKind::Transport, e.to_string()))?;
         let give_up = Instant::now() + self.connect_timeout;
-        let mut result = tungstenite::client_tls_with_config(request, stream, None, Some(crate::transport::tls_connector()?));
+        let mut result =
+            tungstenite::client_tls_with_config(request, stream, None, Some(crate::transport::tls_connector()?));
         while let Err(HandshakeError::Interrupted(mid)) = result {
             if self.cancel.is_cancelled() {
                 return Err(Error::new(ErrorKind::Cancelled, "cancelled"));
