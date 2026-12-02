@@ -6,7 +6,7 @@
 //! note's published name, only in a redirect. A transport must hand back
 //! 3xx answers as they are, with their `Location` and `Set-Cookie` headers.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::note_ref::{decode_uri_component, encode_uri_component, NoteRef};
@@ -139,6 +139,34 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub photo: Option<String>,
+}
+
+/// Which login form [`Api::login`] posts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginMethod {
+    Email,
+    Ldap,
+}
+
+/// The `window.name = value;` assignments of HedgeDoc's `/config` script.
+pub fn parse_config_script(script: &str) -> Map<String, Value> {
+    let mut config = Map::new();
+    for line in script.lines() {
+        let Some(rest) = line.trim().strip_prefix("window.") else { continue };
+        let Some((name, raw)) = rest.split_once('=') else { continue };
+        let name = name.trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let raw = raw.trim().trim_end_matches(';').trim();
+        let value = if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+            Value::from(&raw[1..raw.len() - 1])
+        } else {
+            serde_json::from_str(raw).unwrap_or_else(|_| Value::from(raw))
+        };
+        config.insert(name.to_owned(), value);
+    }
+    config
 }
 
 /// Where a note can be read: published page (`/s/...`) and slide view (`/p/...`).
@@ -364,6 +392,119 @@ impl Api {
         })
     }
 
+    /// The front-end configuration `/config` sets (`window.x = ...;` lines),
+    /// for this session: `userToken` authorizes history deletes, `version`
+    /// is the server's.
+    pub fn server_config(&self) -> Call<Map<String, Value>> {
+        Call::new(self.request("GET", "/config"), |resp| {
+            check_status(resp.status, "read the server's configuration")?;
+            Ok(parse_config_script(&resp.text()?))
+        })
+    }
+
+    /// Remove a note from the signed-in account's history; `token` is the
+    /// session's `userToken` from [`Api::server_config`].
+    pub fn delete_history_entry(&self, note_id: &str, token: &str) -> Call<()> {
+        let path = format!("/history/{}?token={}", encode_uri_component(note_id), encode_uri_component(token));
+        Call::new(self.request("DELETE", &path), |resp| match resp.status {
+            401 | 403 => Err(Error::new(ErrorKind::Unauthorized, "changing the history needs a signed-in session")),
+            s => check_status(s, "remove the note from the history"),
+        })
+    }
+
+    /// Clear the signed-in account's history (see [`Api::delete_history_entry`]).
+    pub fn clear_history(&self, token: &str) -> Call<()> {
+        let path = format!("/history?token={}", encode_uri_component(token));
+        Call::new(self.request("DELETE", &path), |resp| match resp.status {
+            401 | 403 => Err(Error::new(ErrorKind::Unauthorized, "changing the history needs a signed-in session")),
+            s => check_status(s, "clear the history"),
+        })
+    }
+
+    /// The server's `/status`: online notes and users, note and user counts.
+    pub fn status(&self) -> Call<Value> {
+        Call::new(self.request("GET", "/status"), |resp| json(resp, "read the server status"))
+    }
+
+    /// Upload an image as the editor does when one is pasted; returns its link.
+    pub fn upload_image(&self, data: &[u8], filename: &str, content_type: &str) -> Call<String> {
+        let mut boundary = "----hedgesync7d1f0c9e2a4b".to_owned();
+        while data.windows(boundary.len()).any(|w| w == boundary.as_bytes()) {
+            boundary.push('x');
+        }
+        let name: String =
+            filename.chars().map(|c| if matches!(c, '"' | '\r' | '\n' | '\\') { '_' } else { c }).collect();
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut request = self.request("POST", "/uploadimage");
+        request.headers.push(("content-type".to_owned(), format!("multipart/form-data; boundary={boundary}")));
+        request.body = Some(body);
+        Call::new(request, |resp| {
+            let v = json(resp, "upload the image")?;
+            v["link"].as_str().filter(|l| !l.is_empty()).map(str::to_owned).ok_or_else(|| {
+                Error::new(ErrorKind::Protocol, "could not upload the image: the server returned no link")
+            })
+        })
+    }
+
+    /// Post credentials to the email (`/login`) or LDAP (`/auth/ldap`)
+    /// form. Returns the session cookie the server set, which is signed in
+    /// only if the credentials were right: HedgeDoc answers both outcomes
+    /// with the same redirect, so check it with [`Api::profile`].
+    pub fn login(&self, method: LoginMethod, user: &str, password: &str) -> Call<String> {
+        let (path, field) = match method {
+            LoginMethod::Email => ("/login", "email"),
+            LoginMethod::Ldap => ("/auth/ldap", "username"),
+        };
+        let mut request = self.request("POST", path);
+        request.headers.retain(|(k, _)| k != "cookie");
+        request.headers.push(("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned()));
+        request.body = Some(
+            format!("{field}={}&password={}", encode_uri_component(user), encode_uri_component(password)).into_bytes(),
+        );
+        Call::new(request, move |resp| {
+            match resp.status {
+                404 => {
+                    return Err(Error::new(
+                        ErrorKind::NotFound,
+                        format!("POST {path} returned 404: this login method is probably not enabled on the server"),
+                    ))
+                }
+                429 => return Err(Error::new(ErrorKind::RateLimited, "too many login attempts; try again later")),
+                400 => {
+                    return Err(Error::new(ErrorKind::Protocol, "the server rejected the login request as malformed"))
+                }
+                300..=399 => {}
+                s => return Err(status_error(s, "log in")),
+            }
+            let cookies: Vec<&str> = resp
+                .header_values("set-cookie")
+                .filter_map(|v| v.split(';').next())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .collect();
+            if cookies.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::Protocol,
+                    "the server set no session cookie (a proxy may be stripping Set-Cookie)",
+                ));
+            }
+            Ok(cookies.join("; "))
+        })
+    }
+
+    /// End the session on the server (`/logout`).
+    pub fn logout(&self) -> Call<()> {
+        Call::new(self.request("GET", "/logout"), |resp| match resp.status {
+            200..=399 => Ok(()),
+            s => Err(status_error(s, "log out")),
+        })
+    }
+
     /// The signed-in account's export: a zip of all its notes.
     pub fn export(&self) -> Call<Vec<u8>> {
         Call::new(self.request("GET", "/me/export"), |resp| match resp.status {
@@ -576,6 +717,43 @@ mod tests {
             v6.public_url("n", PublicView::Published).finish(&redirect("http://[::1]:3000/s/x")).unwrap(),
             "http://[::1]:3000/s/x"
         );
+    }
+
+    #[test]
+    fn config_script() {
+        let c = parse_config_script("window.domain = 'md.example';\nwindow.debug = false;\n  window.userToken = \"abc\";\nvar x = 1;\nwindow.version = '1.10.8'");
+        assert_eq!(c["domain"], "md.example");
+        assert_eq!(c["debug"], false);
+        assert_eq!(c["userToken"], "abc");
+        assert_eq!(c["version"], "1.10.8");
+        assert_eq!(c.len(), 4);
+    }
+
+    #[test]
+    fn login_returns_the_cookie_and_reports_failures() {
+        let api = Api::new("http://h", None);
+        let call = api.login(LoginMethod::Ldap, "a b", "p&w");
+        assert_eq!(call.request().body.as_deref(), Some(&b"username=a%20b&password=p%26w"[..]));
+        let ok = HttpResponse {
+            status: 302,
+            headers: vec![("set-cookie".into(), "connect.sid=s1; Path=/".into())],
+            body: Vec::new(),
+        };
+        assert_eq!(call.finish(&ok).unwrap(), "connect.sid=s1");
+        let missing = HttpResponse { status: 404, headers: Vec::new(), body: Vec::new() };
+        let err = api.login(LoginMethod::Email, "a", "b").finish(&missing).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn upload_body_is_multipart() {
+        let api = Api::new("http://h", None);
+        let call = api.upload_image(b"PNG", "a\"b.png", "image/png");
+        let body = String::from_utf8(call.request().body.clone().unwrap()).unwrap();
+        assert!(body.contains("filename=\"a_b.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--"), "{body}");
+        let ok =
+            HttpResponse { status: 200, headers: Vec::new(), body: br#"{"link":"http://h/uploads/x.png"}"#.to_vec() };
+        assert_eq!(call.finish(&ok).unwrap(), "http://h/uploads/x.png");
     }
 
     #[test]
