@@ -791,3 +791,11 @@ fn transform_shifts_headings_with_pandoc() {
     assert!(run.stdout().contains("<h1 id=\"title\">Title</h1>"), "{}", run.stdout());
     hedgesync(&["transform", &u, "--to", "html", "--demote"], None).fails();
 }
+
+#[test]
+fn version_is_bare() {
+    // TypeScript installs' self-update compares this output to the version.
+    let v = env!("CARGO_PKG_VERSION");
+    assert_eq!(hedgesync(&["--version"], None).ok().stdout(), format!("{v}\n"));
+    assert_eq!(hedgesync(&["-V"], None).ok().stdout(), format!("{v}\n"));
+}

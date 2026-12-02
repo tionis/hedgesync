@@ -43,6 +43,15 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
+    // The bare version, as the TypeScript CLI printed it: its self-update
+    // checks a downloaded binary by comparing this output to the version.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag] = args.as_slice() {
+        if flag == "--version" || flag == "-V" {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+    }
     let cli = Cli::parse();
     let ctx = Context::new(&cli.global);
     match commands::run(&ctx, cli.command) {
