@@ -31,6 +31,7 @@ use crate::context::{iso_time, read_only_reason, server_arg, store, Context, ACK
 use crate::line_diff::{diff_lines, hunks, prefix};
 use crate::note_cache::{NoteCache, Outcome};
 use crate::sections;
+use hedgesync_core::api::HistoryEntry;
 
 /// Close a note's session after this long without a tool touching it.
 const IDLE: Duration = Duration::from_secs(10 * 60);
@@ -701,13 +702,28 @@ impl Tools {
     }
 
     async fn search_notes(&self, a: &Value, run: &ToolRun) -> ToolResultT<ToolResult> {
-        let pattern = required(a, "pattern", false)?;
+        let query = arg_str(a, "query")?.filter(|q| !q.trim().is_empty());
+        let pattern = match (query, arg_str(a, "pattern")?) {
+            (Some(_), Some(_)) => {
+                return Err(ToolError(
+                    "Give either pattern (matching lines) or query (ranked by words), not both.".into(),
+                ))
+            }
+            (Some(_), None) => "",
+            (None, Some(p)) if !p.is_empty() => p,
+            _ => {
+                return Err(ToolError(
+                    "Give pattern (text to find in lines) or query (words, ranked best first).".into(),
+                ))
+            }
+        };
         let source = if arg_bool(a, "regex") { pattern.to_owned() } else { regex::escape(pattern) };
         let re = regex::RegexBuilder::new(&source)
             .case_insensitive(true)
             .build()
             .map_err(|e| ToolError(format!("Invalid regular expression: {e}")))?;
-        let max_notes = a["max_notes"].as_u64().filter(|n| *n > 0).unwrap_or(25) as usize;
+        let max_notes =
+            a["max_notes"].as_u64().filter(|n| *n > 0).unwrap_or(if query.is_some() { 10 } else { 25 }) as usize;
         let (server, notes) = self.history(arg_str(a, "server")?).await?;
         let client = self.ctx.async_client(&server, None).map_err(|e| ToolError(e.message))?;
         // Unchanged notes come from the local cache (see note_cache).
@@ -716,11 +732,16 @@ impl Tools {
         let mut outcomes = Vec::new();
         let total = notes.len() as u64;
         let mut results: Vec<(usize, Value)> = Vec::new();
+        // Ranking needs every note's text.
+        let mut texts: Vec<Option<String>> = vec![None; notes.len()];
         let mut done = 0u64;
         let mut pending = notes.iter().enumerate();
         let mut tasks = tokio::task::JoinSet::new();
         loop {
-            while tasks.len() < SEARCH_PARALLEL && results.len() < max_notes && !run.cancel.is_cancelled() {
+            while tasks.len() < SEARCH_PARALLEL
+                && (query.is_some() || results.len() < max_notes)
+                && !run.cancel.is_cancelled()
+            {
                 let Some((i, n)) = pending.next() else { break };
                 let (client, n) = (client.clone(), n.clone());
                 let id = hedgesync_core::note_ref::parse_note_url(&n.url).map(|r| r.note_id).unwrap_or_default();
@@ -742,6 +763,10 @@ impl Tools {
             outcomes.push((id, outcome));
             // Deleted or no longer readable: skipped.
             let Some(text) = text else { continue };
+            if query.is_some() {
+                texts[i] = Some(text);
+                continue;
+            }
             let hits: Vec<Value> = text
                 .split('\n')
                 .enumerate()
@@ -758,6 +783,9 @@ impl Tools {
         }
         if let Some(cache) = &mut cache {
             let _ = cache.apply(outcomes);
+        }
+        if let Some(query) = query {
+            return self.ranked(query, &server, &notes, &texts, max_notes, done);
         }
         // In history order, whatever finished first.
         results.sort_by_key(|(i, _)| *i);
@@ -789,6 +817,68 @@ impl Tools {
         if results.len() >= max_notes {
             text.push_str(&format!(
                 "\n\nStopped after {max_notes} notes with matches (raise max_notes, or search for something more specific)."
+            ));
+        }
+        Ok(ToolResult { text, structured: Some(structured) })
+    }
+
+    /// search_notes with a query: the notes ranked by a full-text index.
+    fn ranked(
+        &self,
+        query: &str,
+        server: &str,
+        notes: &[NoteEntry],
+        texts: &[Option<String>],
+        max_notes: usize,
+        searched: u64,
+    ) -> ToolResultT<ToolResult> {
+        let entries: Vec<HistoryEntry> = notes
+            .iter()
+            .map(|n| HistoryEntry {
+                id: n.url.clone(),
+                title: n.title.clone(),
+                tags: n.tags.clone(),
+                pinned: n.pinned,
+                time: 0,
+            })
+            .collect();
+        let ranked = NoteCache::index(server, &entries, texts)
+            .and_then(|index| index.ranked(query, ("**", "**")))
+            .map_err(|e| ToolError(format!("Cannot search: {e}")))?;
+        let found = ranked.len();
+        let results: Vec<Value> = ranked
+            .iter()
+            .take(max_notes)
+            .filter_map(|r| {
+                let n = notes.iter().find(|n| n.url == r.id)?;
+                Some(json!({ "title": n.title, "url": n.url, "score": (r.score * 1000.0).round() / 1000.0, "snippet": r.snippet }))
+            })
+            .collect();
+        let structured = json!({ "searched": searched, "found": found, "results": results });
+        if results.is_empty() {
+            return Ok(ToolResult {
+                text: format!(
+                    "No note in {searched} matches. All words must occur: try fewer words, OR between them, or prefix* for word stems."
+                ),
+                structured: Some(structured),
+            });
+        }
+        let mut text = results
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} — {}\n  {}",
+                    r["title"].as_str().unwrap_or_default(),
+                    r["url"].as_str().unwrap_or_default(),
+                    r["snippet"].as_str().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if found > results.len() {
+            text.push_str(&format!(
+                "\n\nThe best {} of {found} matching notes (raise max_notes for more).",
+                results.len()
             ));
         }
         Ok(ToolResult { text, structured: Some(structured) })
@@ -1100,24 +1190,28 @@ pub fn definitions() -> Vec<ToolDef> {
             name: "search_notes",
             title: "Search notes",
             group: Group::Read,
-            description: "Search the text of the notes in the user's history. Returns matching lines with their line numbers, grouped by note (at most 20 lines per note). Slow with a long history: every note is downloaded.",
+            description: "Search the text of the notes in the user's history, in one of two ways. With query: notes ranked by relevance (full-text index; title and tags count for more), each with a snippet of its best passage; good for finding notes about a topic. With pattern: every matching line with its line number, grouped by note (at most 20 lines per note); good for exact text or regular expressions. Notes are checked against the server each time, but only changed ones are downloaded.",
             input_schema: schema(
                 json!({
-                    "pattern": s("Text to find (case-insensitive), or a regular expression with regex: true"),
+                    "query": s("Words to rank notes by; all must occur unless joined by OR. Also \"exact phrase\", NOT word, prefix* (meet* finds meeting), title:word, tags:word. Case and accents don't matter."),
+                    "pattern": s("Instead of query: text to find in lines (case-insensitive), or a regular expression with regex: true"),
                     "regex": b("Treat pattern as a regular expression"),
                     "server": s(SERVER),
-                    "max_notes": { "type": "integer", "minimum": 1, "description": "Stop after this many notes with matches (default 25)" },
+                    "max_notes": { "type": "integer", "minimum": 1, "description": "At most this many notes: the best ones with query (default 10), the first with matches with pattern (default 25)" },
                 }),
-                &["pattern"],
+                &[],
             ),
             output_schema: Some(schema(
                 json!({
                     "searched": { "type": "number" },
+                    "found": { "type": "number", "description": "With query: how many notes match in all" },
                     "results": { "type": "array", "items": schema(json!({
                         "title": { "type": "string" }, "url": { "type": "string" },
-                        "matches": { "type": "array", "items": schema(json!({ "line": { "type": "number" }, "text": { "type": "string" } }), &["line", "text"]) },
+                        "matches": { "type": "array", "description": "With pattern", "items": schema(json!({ "line": { "type": "number" }, "text": { "type": "string" } }), &["line", "text"]) },
                         "more": { "type": "number" },
-                    }), &["title", "url", "matches", "more"]) },
+                        "score": { "type": "number", "description": "With query: higher is better" },
+                        "snippet": { "type": "string", "description": "With query: the best passage, matches in **bold**" },
+                    }), &["title", "url"]) },
                 }),
                 &["searched", "results"],
             )),

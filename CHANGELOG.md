@@ -16,6 +16,8 @@
   the best passage. Matches in the title and tags count for more. Words,
   `"phrases"`, `OR`, `NOT`, `prefix*`, `title:` and `tags:`; case and
   accents don't matter. `--top N` shows the best N (default 20).
+- MCP: `search_notes` takes a `query` instead of `pattern` for the same
+  ranked search: the best notes about a topic, with snippets.
 - HTTP/2 where the server offers it: `search` and `search_notes` check 32
   notes at once over one connection (a search of 160 notes went from 1.3 s
   to about 0.6 s).

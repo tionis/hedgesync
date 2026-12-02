@@ -245,6 +245,23 @@ fn search_sees_changes_through_the_cache() {
     assert_eq!(structured["results"][0]["matches"][0]["text"], "second draft", "{text}");
     let (_, structured, _) = mcp.call("search_notes", json!({ "pattern": "second" }));
     assert_eq!(structured["results"].as_array().unwrap().len(), 1);
+
+    // Ranked by words.
+    server.add_note("b", "# Drafts\nmore drafting");
+    assert!(!mcp.call("read_note", json!({ "url": format!("{}/b", server.url()) })).2);
+    let (text, structured, error) = mcp.call("search_notes", json!({ "query": "draft*" }));
+    assert!(!error, "{text}");
+    assert_eq!(structured["found"], 2, "{structured}");
+    assert!(structured["results"][0]["url"].as_str().unwrap().ends_with("/b"), "the title match first: {structured}");
+    assert!(text.contains("**drafting**"), "{text}");
+    let (text, structured, _) = mcp.call("search_notes", json!({ "query": "second draft" }));
+    assert_eq!(structured["found"], 1, "{text}");
+    let (text, _, _) = mcp.call("search_notes", json!({ "query": "nowhere" }));
+    assert!(text.contains("No note in 2 matches"), "{text}");
+    let (text, _, error) = mcp.call("search_notes", json!({ "query": "x", "pattern": "y" }));
+    assert!(error && text.contains("not both"), "{text}");
+    let (text, _, error) = mcp.call("search_notes", json!({}));
+    assert!(error && text.contains("Give pattern"), "{text}");
 }
 
 /// `hedgesync mcp --http` on a free port; its endpoint URL.
