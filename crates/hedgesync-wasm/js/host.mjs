@@ -102,10 +102,12 @@ export class LiveSession {
     const ws = new this.options.WebSocket(this.session.socketUrl(), { headers: { cookie: this.options.cookie } });
     this.ws = ws;
     const mine = (fn) => (...args) => { if (this.ws === ws) { fn(...args); this.pump(); } };
-    ws.on('open', mine(() => this.session.handleOpen(now())));
-    ws.on('message', mine((data) => this.session.handleFrame(data.toString(), now())));
-    ws.on('error', mine((err) => { this.ws = null; this.session.handleClose('transport', String(err?.message ?? err), now()); }));
-    ws.on('close', mine(() => { this.ws = null; this.session.handleClose('transport', 'connection closed', now()); }));
+    // The standard event API: Node's own WebSocket (which takes headers, so
+    // the cookie gets through) and the ws package both have it.
+    ws.addEventListener('open', mine(() => this.session.handleOpen(now())));
+    ws.addEventListener('message', mine((e) => this.session.handleFrame(String(e.data), now())));
+    ws.addEventListener('error', mine((e) => { this.ws = null; this.session.handleClose('transport', String(e?.message ?? e?.error?.message ?? 'connection failed'), now()); }));
+    ws.addEventListener('close', mine(() => { this.ws = null; this.session.handleClose('transport', 'connection closed', now()); }));
   }
 
   dropSocket() {

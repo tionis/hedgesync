@@ -91,12 +91,6 @@ jobs:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
 
-      # The core's live and HTTP tests run against the TypeScript stand-in server.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-
       - name: Formatting
         run: cargo fmt --all --check
 
@@ -129,6 +123,7 @@ jobs:
       - name: WASM build, tested in Node
         run: |
           crates/hedgesync-wasm/build.sh
+          cargo build -p hedgesync-testserver --locked
           node --test crates/hedgesync-wasm/js/
 
   test-other-os:

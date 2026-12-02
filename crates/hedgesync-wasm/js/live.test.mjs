@@ -1,5 +1,6 @@
-// The WASM session in Node against the TypeScript stand-in server.
-// Run: node --test crates/hedgesync-wasm/js/ (after building pkg/).
+// The WASM session in Node against the Rust test server.
+// Run: node --test crates/hedgesync-wasm/js/ (after building pkg/ and
+// `cargo build -p hedgesync-testserver`).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -8,15 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { LiveSession, anonymousCookie, runCall } from './host.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
-const require = createRequire(root + 'package.json');
-const WebSocket = require('ws');
 const wasm = createRequire(import.meta.url)('../pkg/hedgesync_wasm.js');
 
 const servers = [];
 after(() => { for (const s of servers) s.stdin.end(); });
 
 async function startServer(notes) {
-  const child = spawn('bun', ['test/e2e/serve.ts', JSON.stringify(notes)], { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
+  const bin = process.env.HEDGESYNC_TESTSERVER ?? `${root}target/debug/hedgesync-testserver`;
+  const child = spawn(bin, [JSON.stringify(notes)], { stdio: ['pipe', 'pipe', 'inherit'] });
   servers.push(child);
   const url = await new Promise((resolve) => child.stdout.once('data', d => resolve(String(d).trim())));
   return url;
@@ -70,7 +70,7 @@ test('surrogate pairs survive the round trip', async () => {
 });
 
 test('silently dropped edits are reported as forbidden', async () => {
-  const url = await startServer({ note: { document: 'x', permission: 'locked' } });
+  const url = await startServer({ note: { document: 'x', drop: true } });
   const live = await open(url, 'note', { cookie: 'connect.sid=good', signedIn: true });
   live.setText('y');
   await assert.rejects(live.flush(), (e) => e.kind === 'forbidden');
