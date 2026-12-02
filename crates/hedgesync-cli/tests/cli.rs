@@ -101,7 +101,7 @@ fn edits_without_permission_fail_with_a_hint() {
     assert_eq!(json["permission"], "editable");
     // With the owner's cookie it works.
     hedgesync(&["append", &url(&server, "n"), "y", "-c", "connect.sid=good"], None).ok();
-    assert_eq!(server.text("n").unwrap(), "xy");
+    assert_eq!(server.text("n").unwrap(), "x\ny");
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn info_shows_metadata() {
     let json = hedgesync(&["info", &url(&server, "n"), "--json"], None).ok().json();
     assert_eq!(json["permission"], "locked");
     assert_eq!(json["canEdit"], false);
-    assert_eq!(json["lines"], 2);
+    assert_eq!(json["lines"], 3);
     let run = hedgesync(&["info", &url(&server, "n"), "-q"], None).ok();
     assert!(run.stdout().contains("Permission: locked (read-only for you)"), "{}", run.stdout());
 }
@@ -140,4 +140,114 @@ fn missing_notes_and_bad_urls() {
     assert_eq!(json["kind"], "not_found");
     let run = hedgesync(&["get", "ftp://x/y"], None).fails();
     assert!(run.stderr().contains("Expected a note URL"), "{}", run.stderr());
+}
+
+#[test]
+fn insert_replace_and_line() {
+    let server = TestServer::start();
+    server.add_note("n", "a😀c\nTodo: one, todo: two\n");
+    let u = url(&server, "n");
+    hedgesync(&["insert", &u, "3", "b"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "a😀bc\nTodo: one, todo: two\n");
+    let run = hedgesync(&["insert", &u, "2", "x"], None).fails();
+    assert!(run.stderr().contains("inside a character"), "{}", run.stderr());
+    let run = hedgesync(&["insert", &u, "999", "x"], None).fails();
+    assert!(run.stderr().contains("past the end"), "{}", run.stderr());
+
+    let json = hedgesync(&["replace", &u, "todo", "$&!", "--all", "--flags", "i", "--json"], None).ok().json();
+    assert_eq!(json["count"], 2);
+    assert_eq!(server.text("n").unwrap(), "a😀bc\n$&!: one, $&!: two\n");
+    hedgesync(&["replace", &u, r"(\w+), \$&!: (\w+)", "$2, $1", "--regex"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "a😀bc\n$&!: two, one\n");
+    let json = hedgesync(&["replace", &u, "absent", "x", "--json"], None).ok().json();
+    assert_eq!((json["count"].clone(), json["changed"].clone()), (0.into(), false.into()));
+
+    let run = hedgesync(&["line", &u, "1", "-q"], None).ok();
+    assert_eq!(run.stdout(), "$&!: two, one");
+    hedgesync(&["line", &u, "0", "first", "line"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "first line\n$&!: two, one\n");
+    let run = hedgesync(&["line", &u, "7"], None).fails();
+    assert!(run.stderr().contains("The note has 3 lines"), "{}", run.stderr());
+}
+
+#[test]
+fn users_lists_the_others() {
+    let server = TestServer::start();
+    server.add_note("n", "x");
+    let json = hedgesync(&["users", &url(&server, "n"), "--json"], None).ok().json();
+    assert_eq!(json["count"], 0);
+    let mut config = hedgesync_core::blocking::ClientConfig::new(server.url());
+    config.cookie = Some("connect.sid=good".into());
+    let _other = hedgesync_core::blocking::Client::new(config).unwrap().open("n").unwrap();
+    let json = hedgesync(&["users", &url(&server, "n"), "--json"], None).ok().json();
+    assert_eq!(json["count"], 1);
+    assert_eq!(json["users"][0]["signedIn"], true);
+}
+
+#[test]
+fn authors_and_authorship() {
+    let server = TestServer::start();
+    server.add_note("n", "abcdefghij");
+    server.set_authorship(
+        "n",
+        serde_json::json!({ "u1": { "name": "Ann", "color": "#f00" } }),
+        serde_json::json!([["u1", 0, 6, 1000, 2000], [null, 6, 10, 3000, 4000]]),
+    );
+    let json = hedgesync(&["authors", &url(&server, "n"), "--json"], None).ok().json();
+    assert_eq!(json["authors"][0]["name"], "Ann");
+    assert_eq!(json["authors"][0]["percentage"], 60.0);
+    assert_eq!(json["authors"][1]["name"], "Anonymous");
+    assert_eq!(json["authors"][0]["lastEdit"], "1970-01-01T00:00:02Z");
+    let json = hedgesync(&["get", &url(&server, "n"), "--authors", "--json"], None).ok().json();
+    assert_eq!(json["authorship"][1]["text"], "ghij");
+    assert_eq!(json["authorship"][0]["author"], "Ann");
+    let run = hedgesync(&["get", &url(&server, "n"), "--authors"], None).ok();
+    assert_eq!(run.stdout(), "abcdefghij");
+    assert!(run.stderr().contains("█ Ann"), "{}", run.stderr());
+}
+
+#[test]
+fn meta_reads_and_edits_front_matter() {
+    let server = TestServer::start();
+    server.add_note("n", "# Body\n");
+    let u = url(&server, "n");
+    hedgesync(&["meta", &u, "tags", "a, b", "c"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "---\ntags: [a, b, c]\n---\n# Body\n");
+    hedgesync(&["meta", &u, "--add-tag", "d", "--remove-tag", "a"], None).ok();
+    hedgesync(&["meta", &u, "description", "Notes: weekly"], None).ok();
+    let json = hedgesync(&["meta", &u, "--json"], None).ok().json();
+    assert_eq!(json["settings"]["tags"], serde_json::json!(["b", "c", "d"]));
+    assert_eq!(json["settings"]["description"], "Notes: weekly");
+    let run = hedgesync(&["meta", &u, "description", "-q"], None).ok();
+    assert_eq!(run.stdout(), "Notes: weekly\n");
+    let run = hedgesync(&["meta", &u, "lang"], None).fails();
+    assert!(run.stderr().contains("Its settings: tags, description"), "{}", run.stderr());
+    hedgesync(&["meta", &u, "--unset", "tags", "--unset", "description"], None).ok();
+    assert_eq!(server.text("n").unwrap(), "# Body\n");
+}
+
+#[test]
+fn permission_and_delete_need_the_owner() {
+    let server = TestServer::start();
+    server.sign_in("other", "u2");
+    server.add(&NoteSpec { alias: Some("n"), text: "x", permission: "editable", owner: Some("u1") });
+    let u = url(&server, "n");
+    let run = hedgesync(&["permission", &u, "-q"], None).ok();
+    assert!(run.stdout().starts_with("editable"), "{}", run.stdout());
+    let run = hedgesync(&["permission", &u, "nope"], None).fails();
+    assert!(run.stderr().contains("One of: freely"), "{}", run.stderr());
+    let run = hedgesync(&["permission", &u, "locked", "-c", "connect.sid=other"], None).fails();
+    assert!(run.stderr().contains("Only the note's owner"), "{}", run.stderr());
+    let json = hedgesync(&["permission", &u, "LOCKED", "-c", "connect.sid=good", "--json"], None).ok().json();
+    assert_eq!(json["changed"], true);
+    assert_eq!(server.permission("n"), "locked");
+
+    let run = hedgesync(&["delete", &u, "-c", "connect.sid=good"], None).fails();
+    assert!(run.stderr().contains("Pass --yes"), "{}", run.stderr());
+    hedgesync(&["get", &u, "-c", "connect.sid=good"], None).ok();
+    assert_eq!(server.history("u1").len(), 1, "opening the note put it into the history");
+    let json = hedgesync(&["delete", &u, "-y", "-c", "connect.sid=good", "--json"], None).ok().json();
+    assert_eq!(json["removedFromHistory"], true);
+    assert_eq!(server.note_count(), 0);
+    assert!(server.history("u1").is_empty());
 }

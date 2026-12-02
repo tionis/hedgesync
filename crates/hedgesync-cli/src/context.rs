@@ -46,6 +46,7 @@ pub struct Context {
     cookie: Option<String>,
     headers: Vec<(String, String)>,
     color: bool,
+    color_stdout: bool,
     reconnect: bool,
 }
 
@@ -58,6 +59,7 @@ impl Context {
             cookie: g.cookie.clone().filter(|c| !c.trim().is_empty()),
             headers: parse_headers(&env_headers, &g.headers),
             color: !g.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal(),
+            color_stdout: !g.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal(),
             reconnect: !g.no_reconnect,
         }
     }
@@ -65,6 +67,15 @@ impl Context {
     /// A styled string for stderr (ANSI SGR code), plain without colours.
     pub fn paint(&self, code: &str, text: &str) -> String {
         if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// Like [`Context::paint`], for text on stdout.
+    pub fn paint_stdout(&self, code: &str, text: &str) -> String {
+        if self.color_stdout {
             format!("\x1b[{code}m{text}\x1b[0m")
         } else {
             text.to_owned()
@@ -221,6 +232,23 @@ pub fn output(ctx: &Context, path: Option<&PathBuf>, content: &[u8]) -> Result<(
     Ok(())
 }
 
+/// A time in milliseconds since the epoch as ISO 8601 (UTC, to the second).
+pub fn iso_time(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
 /// Headers from HEDGEDOC_HEADERS (a JSON object, or "K: v; K2: v2") and -H
 /// arguments ("K: v" or "K=v"); arguments win.
 pub fn parse_headers(env: &str, args: &[String]) -> Vec<(String, String)> {
@@ -257,6 +285,13 @@ pub fn parse_headers(env: &str, args: &[String]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_times() {
+        assert_eq!(iso_time(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_time(1_767_225_600_000), "2026-01-01T00:00:00Z");
+        assert_eq!(iso_time(951_782_400_000 + 3_661_000), "2000-02-29T01:01:01Z");
+    }
 
     #[test]
     fn headers_from_env_and_arguments() {

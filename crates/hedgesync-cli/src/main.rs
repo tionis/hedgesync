@@ -3,6 +3,7 @@
 mod commands;
 mod context;
 mod error;
+mod frontmatter;
 
 use std::process::ExitCode;
 

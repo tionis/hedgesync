@@ -39,8 +39,8 @@ regular use, so all of them get ported before the TypeScript CLI goes:
   - [x] Crate, global options (`--json`, `--cookie`, `-H`, ...), errors
     with hints (JSON under `--json`), tests against the Rust stand-in.
   - [x] `get`, `set`, `append`, `prepend`, `info`, `download`, `publish`, `me`.
-  - [ ] `insert`, `replace`, `line`, `users`, `authors`, `meta`,
-    `permission`, `delete`.
+  - [x] `insert`, `replace`, `line`, `users`, `authors`, `meta`,
+    `permission`, `delete`; `get --authors`.
   - [ ] `login`, `logout`, `sessions`; `list`, `search`, `create`, `upload`,
     `revisions`, `export`, `history`, `pin`/`unpin`, `status`.
 - [ ] Live editing: `watch`, `edit` (editor and stdin), `exec` (redesigned),
