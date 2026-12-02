@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.0 (2026-12-02)
 
 hedgesync is now written in Rust: the CLI is a single binary, and the
 TypeScript library and CLI are retired (their code is at tag `v2.7.0`).
