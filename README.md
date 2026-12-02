@@ -139,6 +139,8 @@ hedgesync ls https://md.example.com -t project -s plan -n 10
 hedgesync search https://md.example.com TODO -i              # grep through their text
 hedgesync search https://md.example.com 'v\d+\.\d+' -r -l
 hedgesync search https://md.example.com --offline deadline  # the local copy only
+hedgesync search https://md.example.com --ranked 'release date'   # by words, best first
+hedgesync search https://md.example.com -R '"next meeting" OR title:plan*' --top 5
 hedgesync cache status https://md.example.com                # what search keeps locally
 
 # HTTP API (no realtime session)

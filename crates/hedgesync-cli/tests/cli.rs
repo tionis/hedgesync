@@ -381,6 +381,21 @@ fn create_list_search_and_history() {
     let run = in_jar(&["search", s, "--offline", "--pinned", "nothing"]).fails();
     assert!(run.stderr().contains("0 of 1 note(s) match"), "{}", run.stderr());
 
+    // Ranked by words, from the full-text index: on disk, offline, and in
+    // memory without the cache.
+    let json = in_jar(&["search", s, "--ranked", "ship today", "--json"]).ok().json();
+    assert_eq!((json["count"].as_u64(), json["notes"][0]["id"].as_str()), (Some(1), Some("plans")), "{json}");
+    assert!(json["notes"][0]["snippet"].as_str().unwrap().contains("**today**"), "{json}");
+    // "Other" is in that note's title as well: it ranks first.
+    let run = in_jar(&["search", s, "--ranked", "--offline", "ship OR other"]).ok();
+    assert!(run.stderr().contains("2 of 2 note(s) match"), "{}", run.stderr());
+    assert!(run.stdout().find(&format!("/{other}")).unwrap() < run.stdout().find("/plans").unwrap());
+    let run = hedgesync(&with(&["search", s, "--ranked", "--no-cache", "nothing", "-l", "-q"]), None).ok();
+    assert_eq!(run.stdout().trim(), format!("{s}/{other}"));
+    let run = in_jar(&["search", s, "--ranked", "--offline", "--top", "1", "title:plans OR title:other"]).ok();
+    assert!(run.stderr().contains("2 of 2 note(s) match, best 1 shown"), "{}", run.stderr());
+    in_jar(&["search", s, "--ranked", "--offline", "absent"]).fails();
+
     // A note that leaves the history leaves the cache.
     in_jar(&["history-delete", &url(&server, &other)]).ok();
     in_jar(&["search", s, "ship"]).ok();

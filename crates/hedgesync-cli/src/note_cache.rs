@@ -9,6 +9,9 @@
 //! One SQLite file for all servers, readable only by you: it holds copies
 //! of private notes. Notes leave it when they leave your history, or when
 //! the server says they are gone or no longer yours to read.
+//!
+//! An FTS5 index over title, tags and text, kept current by triggers,
+//! answers ranked searches (`search --ranked`, `search_notes` with `query`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -90,20 +93,34 @@ impl NoteCache {
         create_private_file(path).map_err(|e| fail(&e))?;
         let conn = Connection::open(path).map_err(|e| fail(&e))?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| fail(&e))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS notes (
-                server TEXT NOT NULL,
-                id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                tags TEXT NOT NULL,
-                pinned INTEGER NOT NULL,
-                visited INTEGER NOT NULL,
-                etag TEXT,
-                content TEXT,
-                PRIMARY KEY (server, id)
-            );",
-        )
-        .map_err(|e| fail(&e))?;
+        Self::init(conn, server).map_err(|e| fail(&e))
+    }
+
+    /// A cache that lives only as long as this value: for ranking notes
+    /// when the disk cache is not used.
+    pub fn in_memory(server: &str) -> Result<NoteCache, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        Self::init(conn, server).map_err(|e| e.to_string())
+    }
+
+    /// An in-memory cache holding these notes, for ranking them.
+    pub fn index(server: &str, notes: &[HistoryEntry], texts: &[Option<String>]) -> Result<NoteCache, String> {
+        let mut cache = Self::in_memory(server)?;
+        cache.set_history(notes)?;
+        let changes = notes
+            .iter()
+            .zip(texts)
+            .filter_map(|(e, t)| Some((e.id.clone(), Outcome::Changed { text: t.clone()?, etag: None })))
+            .collect();
+        cache.apply(changes)?;
+        Ok(cache)
+    }
+
+    fn init(conn: Connection, server: &str) -> rusqlite::Result<NoteCache> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            conn.execute_batch(SCHEMA)?;
+        }
         Ok(NoteCache { conn, server: server.trim_end_matches('/').to_owned() })
     }
 
@@ -145,8 +162,10 @@ impl NoteCache {
         tx.execute("DELETE FROM keep", []).map_err(|e| e.to_string())?;
         for e in history {
             tx.execute(
+                // Unchanged rows are left alone, so the index isn't redone.
                 "INSERT INTO notes (server, id, title, tags, pinned, visited) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (server, id) DO UPDATE SET title = ?3, tags = ?4, pinned = ?5, visited = ?6",
+                 ON CONFLICT (server, id) DO UPDATE SET title = ?3, tags = ?4, pinned = ?5, visited = ?6
+                 WHERE (title, tags, pinned, visited) IS NOT (?3, ?4, ?5, ?6)",
                 params![self.server, e.id, e.title, serde_json::to_string(&e.tags).unwrap(), e.pinned, e.time],
             )
             .map_err(|e| e.to_string())?;
@@ -188,11 +207,98 @@ impl NoteCache {
             .map_err(|e| e.to_string())
     }
 
+    /// The readable notes that match a full-text query, best first: the
+    /// FTS5 syntax (words, "phrases", OR, NOT, prefix*, title:word,
+    /// tags:word). A query that isn't valid syntax is taken as plain words.
+    /// Matches in the snippet are wrapped in `mark`.
+    pub fn ranked(&self, query: &str, mark: (&str, &str)) -> Result<Vec<Ranked>, String> {
+        match self.ranked_raw(query, mark) {
+            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+                if ["syntax error", "no such column", "unterminated", "unknown special query"]
+                    .iter()
+                    .any(|m| message.contains(m)) =>
+            {
+                self.ranked_raw(&plain_words(query), mark).map_err(|e| e.to_string())
+            }
+            other => other.map_err(|e| e.to_string()),
+        }
+    }
+
+    fn ranked_raw(&self, query: &str, (open, close): (&str, &str)) -> rusqlite::Result<Vec<Ranked>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT n.id, snippet(notes_fts, -1, ?3, ?4, '…', 24), bm25(notes_fts, 10.0, 5.0, 1.0) AS score
+             FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid
+             WHERE notes_fts MATCH ?2 AND n.server = ?1 AND n.content IS NOT NULL
+             ORDER BY score",
+        )?;
+        let rows = stmt.query_map(params![self.server, query, open, close], |r| {
+            let snippet: String = r.get(1)?;
+            Ok(Ranked {
+                id: r.get(0)?,
+                snippet: snippet.split_whitespace().collect::<Vec<_>>().join(" "),
+                score: -r.get::<_, f64>(2)?,
+            })
+        })?;
+        rows.collect()
+    }
+
     /// Forget this server's notes.
     pub fn clear(&mut self) -> Result<usize, String> {
         self.conn.execute("DELETE FROM notes WHERE server = ?1", [&self.server]).map_err(|e| e.to_string())
     }
 }
+
+/// A note that matched a full-text query.
+#[derive(Debug, Clone)]
+pub struct Ranked {
+    pub id: String,
+    /// The best passage, matches marked, on one line.
+    pub snippet: String,
+    /// Higher is better (BM25, with title and tags weighing more).
+    pub score: f64,
+}
+
+/// Every word of the query as a quoted phrase: matches notes with all of
+/// them, whatever characters they contain.
+fn plain_words(query: &str) -> String {
+    query.split_whitespace().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect::<Vec<_>>().join(" ")
+}
+
+/// Version 1: the notes and their full-text index (an external-content
+/// FTS5 table over notes, kept current by triggers).
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS notes (
+    server TEXT NOT NULL,
+    id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    pinned INTEGER NOT NULL,
+    visited INTEGER NOT NULL,
+    etag TEXT,
+    content TEXT,
+    PRIMARY KEY (server, id)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+    title, tags, content,
+    content = 'notes', content_rowid = 'rowid',
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+);
+CREATE TRIGGER IF NOT EXISTS notes_fts_insert AFTER INSERT ON notes BEGIN
+    INSERT INTO notes_fts (rowid, title, tags, content) VALUES (new.rowid, new.title, new.tags, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS notes_fts_delete AFTER DELETE ON notes BEGIN
+    INSERT INTO notes_fts (notes_fts, rowid, title, tags, content)
+        VALUES ('delete', old.rowid, old.title, old.tags, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS notes_fts_update AFTER UPDATE OF title, tags, content ON notes BEGIN
+    INSERT INTO notes_fts (notes_fts, rowid, title, tags, content)
+        VALUES ('delete', old.rowid, old.title, old.tags, old.content);
+    INSERT INTO notes_fts (rowid, title, tags, content) VALUES (new.rowid, new.title, new.tags, new.content);
+END;
+-- A cache from before the index: index what it holds.
+INSERT INTO notes_fts (notes_fts) VALUES ('rebuild');
+PRAGMA user_version = 1;
+";
 
 fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     if dir.is_dir() {
@@ -260,5 +366,35 @@ mod tests {
         }
         assert_eq!(cache.clear().unwrap(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ranks_by_words_with_title_first() {
+        let notes =
+            [entry("a", "Groceries"), entry("b", "Meeting notes"), entry("c", "Café plans"), entry("d", "Unread")];
+        let texts = [
+            Some("milk, eggs\nmeeting the baker about bread".to_owned()),
+            Some("# Meeting\nWe agreed on the release date.\nNext meeting: Monday".to_owned()),
+            Some("Try the new cafe-bar on Main Street, with v2.1 of the plan".to_owned()),
+            None,
+        ];
+        let cache = NoteCache::index("https://md.example.com", &notes, &texts).unwrap();
+        let ids = |q: &str| cache.ranked(q, ("[", "]")).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids("meeting"), ["b", "a"], "the title match first");
+        assert_eq!(ids("release date"), ["b"]);
+        assert_eq!(ids("\"agreed on\""), ["b"]);
+        assert_eq!(ids("meet*"), ["b", "a"]);
+        assert_eq!(ids("cafe"), ["c"], "diacritics are ignored");
+        let mut either = ids("bread OR release");
+        either.sort();
+        assert_eq!(either, ["a", "b"]);
+        assert_eq!(ids("meeting NOT baker"), ["b"]);
+        assert_eq!(ids("title:plans"), ["c"]);
+        assert_eq!(ids("tags:t").len(), 3, "only readable notes");
+        // Not valid FTS5 syntax: taken as plain words.
+        assert_eq!(ids("cafe-bar v2.1"), ["c"]);
+        assert_eq!(ids("foo:bar"), Vec::<String>::new());
+        let snippet = &cache.ranked("release", ("[", "]")).unwrap()[0].snippet;
+        assert!(snippet.contains("[release]") && !snippet.contains('\n'), "{snippet}");
     }
 }

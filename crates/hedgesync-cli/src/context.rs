@@ -48,7 +48,7 @@ pub struct Context {
     cookie: Option<String>,
     headers: Vec<(String, String)>,
     color: bool,
-    color_stdout: bool,
+    pub color_stdout: bool,
     reconnect: bool,
 }
 

@@ -11,6 +11,11 @@
   cache without contacting the server, `--no-cache` skips it, and
   `hedgesync cache status|clear|path` shows or clears it. The MCP tool
   `search_notes` uses the same cache (not on servers limited with `--note`).
+- `search --ranked` (`-R`): search by words, best matches first, from a
+  full-text index (SQLite FTS5) over the cached notes, with a snippet of
+  the best passage. Matches in the title and tags count for more. Words,
+  `"phrases"`, `OR`, `NOT`, `prefix*`, `title:` and `tags:`; case and
+  accents don't matter. `--top N` shows the best N (default 20).
 - HTTP/2 where the server offers it: `search` and `search_notes` check 32
   notes at once over one connection (a search of 160 notes went from 1.3 s
   to about 0.6 s).

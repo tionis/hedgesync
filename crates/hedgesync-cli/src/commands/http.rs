@@ -19,7 +19,7 @@ use crate::commands::settings::{check_permission, now_ms};
 use crate::context::{iso_time, note_arg, output, read_file, read_stdin, server_arg, Context, ACK_TIMEOUT};
 use crate::error::{CliError, Result};
 use crate::line_diff::{diff_lines, hunks, prefix, stat, Kind};
-use crate::note_cache::{NoteCache, Outcome};
+use crate::note_cache::{NoteCache, Outcome, Ranked};
 
 /// Download a note's saved text over HTTP (no realtime session)
 #[derive(Args)]
@@ -412,18 +412,32 @@ since the last search; checking the others costs one small request each.
 --offline searches the cache without contacting the server; hedgesync cache
 shows or clears it.
 
+--ranked searches by words instead of lines, best matches first, with a full-text
+index: notes are ranked by how often and how prominently (title, tags) the words
+occur. Its query language: words (all must occur), \"a phrase\", OR, NOT,
+prefix* (meet* finds meeting), title:word, tags:word, and parentheses. Case and
+accents don't matter.
+
 EXAMPLES:
   hedgesync search https://md.example.com TODO
   hedgesync search https://md.example.com -ri 'meeting (notes|minutes)' -l
-  hedgesync search https://md.example.com --offline -t project deadline")]
+  hedgesync search https://md.example.com --offline -t project deadline
+  hedgesync search https://md.example.com --ranked 'release date'
+  hedgesync search https://md.example.com --ranked 'meet* NOT title:draft' --top 5")]
 pub struct Search {
     /// The server's URL
     server: String,
     /// What to search for
     pattern: String,
     /// Treat the pattern as a regular expression
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "ranked")]
     regex: bool,
+    /// Rank notes by the words in the pattern, best first, instead of listing lines
+    #[arg(short = 'R', long)]
+    ranked: bool,
+    /// With --ranked: show only the best N notes (0 for all)
+    #[arg(long, value_name = "N", default_value_t = 20, requires = "ranked")]
+    top: usize,
     /// Ignore case
     #[arg(short, long)]
     ignore_case: bool,
@@ -449,13 +463,20 @@ struct Hit {
 impl Search {
     pub fn run(self, ctx: &Context) -> Result<()> {
         let server = server_arg(&self.server)?;
+        if self.ranked && self.pattern.trim().is_empty() {
+            return Err(CliError::new("Nothing to search for").hint("Give one or more words."));
+        }
         let source = if self.regex { self.pattern.clone() } else { regex::escape(&self.pattern) };
         let re = RegexBuilder::new(&source)
             .case_insensitive(self.ignore_case)
             .build()
             .map_err(|e| CliError::new(format!("Invalid regular expression: {e}")))?;
-        let (entries, texts, report) = if self.offline { self.cached(&server)? } else { self.fetched(ctx, &server)? };
+        let Searched { entries, texts, report, cache } =
+            if self.offline { self.cached(&server)? } else { self.fetched(ctx, &server)? };
         ctx.info(&ctx.paint("2", &report));
+        if self.ranked {
+            return self.show_ranked(ctx, &server, &entries, &texts, cache);
+        }
         let mut hits = Vec::new();
         let skipped = texts.iter().filter(|t| t.is_none()).count();
         for (i, (entry, text)) in entries.iter().zip(&texts).enumerate() {
@@ -512,7 +533,7 @@ impl Search {
 
 impl Search {
     /// The notes from the cache alone.
-    fn cached(&self, server: &str) -> Result<(Vec<HistoryEntry>, Vec<Option<String>>, String)> {
+    fn cached(&self, server: &str) -> Result<Searched> {
         let cache = NoteCache::open(server).map_err(CliError::new)?;
         let mut texts: HashMap<String, Option<String>> = HashMap::new();
         let mut all = Vec::new();
@@ -527,12 +548,12 @@ impl Search {
         let entries = self.filter.apply(all, None);
         let texts: Vec<Option<String>> = entries.iter().map(|e| texts.remove(&e.id).flatten()).collect();
         let report = format!("Searching {} cached note(s), offline...", entries.len());
-        Ok((entries, texts, report))
+        Ok(Searched { entries, texts, report, cache: Some(cache) })
     }
 
     /// The notes from the server, downloading only those that changed since
     /// the cached copy.
-    fn fetched(&self, ctx: &Context, server: &str) -> Result<(Vec<HistoryEntry>, Vec<Option<String>>, String)> {
+    fn fetched(&self, ctx: &Context, server: &str) -> Result<Searched> {
         let client = ctx.client(server, true)?;
         let history = client.history()?;
         let mut cache = if self.no_cache {
@@ -603,8 +624,81 @@ impl Search {
             report.push(')');
         }
         report.push_str("...");
-        Ok((entries, texts, report))
+        Ok(Searched { entries, texts, report, cache })
     }
+
+    /// The notes ranked by the words of the pattern.
+    fn show_ranked(
+        &self,
+        ctx: &Context,
+        server: &str,
+        entries: &[HistoryEntry],
+        texts: &[Option<String>],
+        cache: Option<NoteCache>,
+    ) -> Result<()> {
+        let cache = match cache {
+            Some(c) => c,
+            None => NoteCache::index(server, entries, texts).map_err(CliError::new)?,
+        };
+        let mark = if ctx.color_stdout { ("\x1b[1;31m", "\x1b[0m") } else { ("**", "**") };
+        let by_id: HashMap<&str, &HistoryEntry> = entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let mut ranked: Vec<(Ranked, &HistoryEntry)> = cache
+            .ranked(&self.pattern, mark)
+            .map_err(|e| CliError::new(format!("Cannot search: {e}")))?
+            .into_iter()
+            .filter_map(|r| {
+                let entry = by_id.get(r.id.as_str())?;
+                Some((r, *entry))
+            })
+            .collect();
+        let found = ranked.len();
+        if self.top > 0 {
+            ranked.truncate(self.top);
+        }
+        let skipped = texts.iter().filter(|t| t.is_none()).count();
+        let notes: Vec<Value> = ranked
+            .iter()
+            .map(|(r, e)| {
+                json!({
+                    "id": e.id, "title": e.title, "url": note_url(server, &e.id), "tags": e.tags,
+                    "score": (r.score * 1000.0).round() / 1000.0, "snippet": r.snippet,
+                })
+            })
+            .collect();
+        let data = json!({
+            "action": "search", "query": self.pattern, "ranked": true, "searched": entries.len(),
+            "skipped": skipped, "found": found, "count": notes.len(), "notes": notes,
+        });
+        ctx.result(data, || {
+            for (r, e) in &ranked {
+                let url = note_url(server, &e.id);
+                if self.files_with_matches && ctx.quiet {
+                    println!("{url}");
+                    continue;
+                }
+                let title = if e.title.is_empty() { "(untitled)" } else { &e.title };
+                println!("{}  {}", ctx.paint_stdout("1", title), ctx.paint_stdout("36", &url));
+                if !self.files_with_matches {
+                    println!("  {}\n", r.snippet);
+                }
+            }
+            let shown = if ranked.len() < found { format!(", best {} shown", ranked.len()) } else { String::new() };
+            ctx.info(&ctx.paint("2", &format!("{found} of {} note(s) match{shown}", entries.len())));
+        });
+        if ranked.is_empty() {
+            return Err(CliError::silent());
+        }
+        Ok(())
+    }
+}
+
+/// The notes to search, with their text (None: unreadable), and the cache
+/// they came through.
+struct Searched {
+    entries: Vec<HistoryEntry>,
+    texts: Vec<Option<String>>,
+    report: String,
+    cache: Option<NoteCache>,
 }
 
 /// Notes checked at once. Over HTTP/2 they share one connection; the
