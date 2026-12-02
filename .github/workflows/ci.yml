@@ -90,11 +90,26 @@ jobs:
           cargo build -p hedgesync-testserver --locked
           node --test crates/hedgesync-wasm/js/*.test.mjs
 
+  test-other-os:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
   rust-binaries:
     name: Rust binary (${{ matrix.asset }})
     # Slow (LTO) builds: on tags, and when run by hand to try a release.
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: rust
+    needs: [rust, test-other-os]
     strategy:
       fail-fast: false
       matrix:
