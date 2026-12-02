@@ -41,3 +41,22 @@ fn pins_in_the_history() {
     assert!(!c.history().unwrap()[0].pinned);
     assert_eq!(client(&server, None).set_history_pinned("a", true).unwrap_err().kind(), ErrorKind::Unauthorized);
 }
+
+#[test]
+fn unchanged_notes_are_not_downloaded_again() {
+    use hedgesync_core::api::Download;
+    let server = TestServer::start();
+    server.add_note("n", "first");
+    let c = client(&server, None);
+    let Download::Changed { text, etag } = c.download_if_changed("n", None).unwrap() else { panic!("no text") };
+    assert_eq!(text, "first");
+    let etag = etag.expect("an ETag");
+    assert_eq!(c.download_if_changed("n", Some(&etag)).unwrap(), Download::Unchanged);
+    server.edit("n", "second");
+    let Download::Changed { text, etag: newer } = c.download_if_changed("n", Some(&etag)).unwrap() else {
+        panic!("the change was missed")
+    };
+    assert_eq!(text, "second");
+    assert_ne!(newer.as_deref(), Some(etag.as_str()));
+    assert_eq!(c.download_if_changed("missing", Some(&etag)).unwrap_err().kind(), ErrorKind::NotFound);
+}

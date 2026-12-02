@@ -75,6 +75,12 @@ impl Client {
         self.run(self.api.download(note_id))
     }
 
+    /// A note's text, unless it is still the version with this ETag; see
+    /// [`Api::download_if_changed`](crate::api::Api::download_if_changed).
+    pub fn download_if_changed(&self, note_id: &str, etag: Option<&str>) -> Result<crate::api::Download> {
+        self.run(self.api.download_if_changed(note_id, etag))
+    }
+
     /// Create a note. Without an alias HedgeDoc picks the ID; with one
     /// (FreeURL, if the server allows it) the note gets that name. A
     /// permission is set afterwards over the realtime connection, which

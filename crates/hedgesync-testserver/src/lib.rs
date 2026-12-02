@@ -570,6 +570,7 @@ fn respond(stream: &mut TcpStream, status: u16, headers: &[(&str, &str)], body: 
         101 => "Switching Protocols",
         200 => "OK",
         302 => "Found",
+        304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
@@ -805,7 +806,18 @@ fn route(req: &Request, shared: &Shared) -> Answer {
                 }
                 ("slide", []) => redirect(format!("/p/{}", hedgesync_core::note_ref::encode_uri_component(&published))),
                 ("download", []) => {
-                    (200, vec![("content-type", "text/markdown; charset=UTF-8".into())], note.text.clone().into_bytes())
+                    // A weak ETag over the text, and 304 for a match, as
+                    // Express (HedgeDoc 1) answers.
+                    let etag = etag(&note.text);
+                    if req.headers.get("if-none-match").is_some_and(|v| *v == etag) {
+                        (304, vec![("etag", etag)], Vec::new())
+                    } else {
+                        (
+                            200,
+                            vec![("content-type", "text/markdown; charset=UTF-8".into()), ("etag", etag)],
+                            note.text.clone().into_bytes(),
+                        )
+                    }
                 }
                 ("info", []) => json_answer(json!({
                     "title": note.title(), "description": null, "viewcount": note.view_count,
@@ -823,6 +835,13 @@ fn route(req: &Request, shared: &Shared) -> Answer {
         }
         _ => text(404, "Not Found"),
     }
+}
+
+fn etag(text: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    format!("W/\"{:x}-{:016x}\"", text.len(), h.finish())
 }
 
 // ---- Realtime ----

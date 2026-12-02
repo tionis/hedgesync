@@ -231,16 +231,28 @@ impl Api {
         let max = self.max_note_len;
         Call::new(self.request("GET", &Self::note_path(note_id, "/download")), move |resp| {
             check_status(resp.status, "download the note")?;
-            let text = resp.text()?;
-            if let Some(max) = max {
-                if crate::text::utf16_len(&text) > max {
-                    return Err(Error::new(
-                        ErrorKind::TooLarge,
-                        format!("the note is longer than the limit of {max} characters"),
-                    ));
-                }
+            downloaded_text(resp, max)
+        })
+    }
+
+    /// A note's text, unless it is still the version with this `etag` (from
+    /// an earlier [`Download::Changed`]). HedgeDoc answers an unchanged note
+    /// with an empty 304, so checking a cached copy costs a request but
+    /// almost no transfer. Servers that send no ETag always return the text.
+    pub fn download_if_changed(&self, note_id: &str, etag: Option<&str>) -> Call<Download> {
+        let max = self.max_note_len;
+        let mut request = self.request("GET", &Self::note_path(note_id, "/download"));
+        if let Some(etag) = etag {
+            request.headers.push(("if-none-match".to_owned(), etag.to_owned()));
+        }
+        let sent = etag.is_some();
+        Call::new(request, move |resp| {
+            if resp.status == 304 && sent {
+                return Ok(Download::Unchanged);
             }
-            Ok(text)
+            check_status(resp.status, "download the note")?;
+            let etag = resp.header("etag").map(str::to_owned);
+            Ok(Download::Changed { text: downloaded_text(resp, max)?, etag })
         })
     }
 
@@ -663,6 +675,28 @@ pub(crate) fn check_status(status: u16, what: &str) -> Result<()> {
     } else {
         Err(status_error(status, what))
     }
+}
+
+/// The answer to [`Api::download_if_changed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Download {
+    /// Still the version with the ETag that was sent.
+    Unchanged,
+    /// The text, and its ETag if the server sent one.
+    Changed { text: String, etag: Option<String> },
+}
+
+fn downloaded_text(resp: &HttpResponse, max: Option<usize>) -> Result<String> {
+    let text = resp.text()?;
+    if let Some(max) = max {
+        if crate::text::utf16_len(&text) > max {
+            return Err(Error::new(
+                ErrorKind::TooLarge,
+                format!("the note is longer than the limit of {max} characters"),
+            ));
+        }
+    }
+    Ok(text)
 }
 
 pub(crate) fn status_error(status: u16, what: &str) -> Error {

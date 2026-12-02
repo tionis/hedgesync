@@ -94,6 +94,12 @@ impl AsyncClient {
         self.run(self.api.download(note_id)).await
     }
 
+    /// A note's text, unless it is still the version with this ETag; see
+    /// [`Api::download_if_changed`](crate::api::Api::download_if_changed).
+    pub async fn download_if_changed(&self, note_id: &str, etag: Option<&str>) -> Result<crate::api::Download> {
+        self.run(self.api.download_if_changed(note_id, etag)).await
+    }
+
     /// Create a note (its permission, if given, is set over a realtime
     /// session afterwards).
     pub async fn create(&self, note: &CreateNote<'_>) -> Result<NoteRef> {
