@@ -7,6 +7,7 @@ pub mod http;
 mod live;
 mod mirror;
 mod note;
+mod serve;
 pub mod settings;
 
 use clap::Subcommand;
@@ -53,6 +54,7 @@ pub enum Command {
     Share(files::Share),
     Mirror(mirror::Mirror),
     Clip(clip::Clip),
+    Serve(serve::Serve),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -92,5 +94,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Share(c) => c.run(ctx),
         Command::Mirror(c) => c.run(ctx),
         Command::Clip(c) => c.run(ctx),
+        Command::Serve(c) => c.run(ctx),
     }
 }

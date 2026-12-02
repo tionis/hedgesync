@@ -657,3 +657,51 @@ fn clip_copy_paste_and_watch() {
     server.edit(&note, &text.replacen("\n## ", "\n## phone\n\nfrom the phone\n\n## ", 1));
     eventually("the note reaches the clipboard", || std::fs::read_to_string(&board).unwrap() == "from the phone");
 }
+
+/// A raw HTTP/1.1 request; the status and the body.
+fn http(port: u16, method: &str, path: &str, headers: &[&str], body: &str) -> (u16, String) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let extra: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out[9..12].parse().unwrap();
+    let body = out.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default();
+    (status, body)
+}
+
+#[test]
+fn serve_writes_into_notes() {
+    let server = TestServer::start();
+    server.add_note("ops", "# Ops\n\n## Timeline\n\n- alert\n\n## Notes\n");
+    let note = format!("ops={}", url(&server, "ops"));
+    let serve = Background::start(&["serve", "--note", &note, "--port", "0", "--token", "s3cret", "--json"]);
+    let line: Value = serde_json::from_str(&serve.wait_for(|l| l.contains("\"serve\""))).unwrap();
+    let port = line["port"].as_u64().unwrap() as u16;
+    let auth = "Authorization: Bearer s3cret";
+
+    assert_eq!(http(port, "GET", "/", &[], "").0, 401);
+    let (status, body) = http(port, "GET", "/?token=s3cret", &[], "");
+    assert_eq!((status, body.contains("\"ops\"")), (200, true), "{body}");
+    let (status, _) = http(port, "POST", "/notes/ops/append?section=Timeline", &[auth], "- fixed");
+    assert_eq!(status, 200);
+    assert_eq!(server.text("ops").unwrap(), "# Ops\n\n## Timeline\n\n- alert\n- fixed\n\n## Notes\n");
+    let (status, _) =
+        http(port, "POST", "/notes/ops/append", &[auth, "Content-Type: application/json"], r#"{"text":"end"}"#);
+    assert_eq!(status, 200);
+    assert!(server.text("ops").unwrap().ends_with("## Notes\nend\n"));
+    let (status, body) = http(port, "GET", "/notes/ops", &[auth], "");
+    assert_eq!((status, body), (200, server.text("ops").unwrap()));
+    assert_eq!(http(port, "POST", "/notes/ops/append?section=Nope", &[auth], "x").0, 404);
+    assert_eq!(http(port, "POST", "/notes/other/append", &[auth], "x").0, 404);
+    assert_eq!(http(port, "DELETE", "/notes/ops", &[auth], "").0, 405);
+    let (status, _) = http(port, "PUT", "/notes/ops", &[auth], "replaced\n");
+    assert_eq!(status, 200);
+    assert_eq!(server.text("ops").unwrap(), "replaced\n");
+}

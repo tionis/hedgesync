@@ -10,6 +10,7 @@ mod frontmatter;
 mod interrupt;
 mod jsregex;
 mod line_diff;
+mod sections;
 mod shell;
 mod system_clipboard;
 

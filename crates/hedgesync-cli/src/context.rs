@@ -41,6 +41,7 @@ pub struct Global {
     pub no_reconnect: bool,
 }
 
+#[derive(Clone)]
 pub struct Context {
     pub json: bool,
     pub quiet: bool,

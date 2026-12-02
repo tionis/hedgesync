@@ -13,7 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 hedgesync-core = { path = "../hedgesync-core", features = ["tokio"] }
-tokio = { version = "1", features = ["rt", "macros", "time", "signal", "sync"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "signal", "sync", "net"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
 url = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
 jiff = "0.2"
