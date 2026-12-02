@@ -30,7 +30,10 @@
     (`watch`, `edit`, `exec`, `mirror`, `share`, `clip`, `serve`), the
     Neovim bridge and `editor`, `mcp` (stdio, Streamable HTTP, bearer token,
     OAuth with IndieAuth, sharing the TypeScript CLI's token store), `agent`,
-    `assistant`, `transform`, `macro`, `terminal` and `prank`. It shares the cookie store with the TypeScript CLI.
+    `assistant`, `transform`, `macro`, `terminal`, `prank` and
+    `self-update`. It shares the cookie store with the TypeScript CLI, and
+    `--version` prints the bare version as the TypeScript CLI's
+    `self-update` expects, so its installs can update to a Rust release.
 - `docs/cookie-store.md` documents the file `login --save` writes, so other
   programs can reuse a login.
 

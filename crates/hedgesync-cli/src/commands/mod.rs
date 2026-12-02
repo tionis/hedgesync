@@ -14,6 +14,7 @@ mod mcp;
 mod mirror;
 mod note;
 mod prank;
+mod self_update;
 mod serve;
 pub mod settings;
 mod terminal;
@@ -74,6 +75,7 @@ pub enum Command {
     Macro(macros::Macros),
     Terminal(terminal::Terminal),
     Prank(Box<prank::Prank>),
+    SelfUpdate(self_update::SelfUpdate),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -124,5 +126,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Macro(c) => c.run(ctx),
         Command::Terminal(c) => c.run(ctx),
         Command::Prank(c) => c.run(ctx),
+        Command::SelfUpdate(c) => c.run(ctx),
     }
 }
