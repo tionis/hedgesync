@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- Windows: commands that wait for changes (`watch`, `share`, ...) missed
+  them and reconnected, because read timeouts were set on a duplicate of
+  the socket rather than the one being read.
+- Windows: cancelling while a live session is opening (Ctrl+C) no longer
+  waits for the 10-second connect timeout.
+
 ### Changed
 
 - `hedgesync macro --help` and the README say that macro placeholders
