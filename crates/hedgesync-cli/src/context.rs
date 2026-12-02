@@ -58,7 +58,7 @@ impl Context {
         Context {
             json: g.json,
             quiet: g.quiet,
-            cookie: g.cookie.clone().filter(|c| !c.trim().is_empty()),
+            cookie: g.cookie.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(full_cookie),
             headers: parse_headers(&env_headers, &g.headers),
             color: !g.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal(),
             color_stdout: !g.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal(),
@@ -375,5 +375,23 @@ mod tests {
         assert_eq!(h, [("X-B".to_owned(), "2".to_owned()), ("x-a".to_owned(), "3".to_owned())]);
         let h = parse_headers(r#"{"X-Json": "a:b", "N": 5}"#, &[]);
         assert_eq!(h, [("N".to_owned(), "5".to_owned()), ("X-Json".to_owned(), "a:b".to_owned())]);
+    }
+}
+
+/// A bare session value (as 2.x accepted it) is HedgeDoc's `connect.sid`.
+fn full_cookie(c: &str) -> String {
+    if c.contains('=') {
+        c.to_owned()
+    } else {
+        format!("connect.sid={c}")
+    }
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    #[test]
+    fn bare_values_are_the_session_cookie() {
+        assert_eq!(super::full_cookie("s%3Aabc"), "connect.sid=s%3Aabc");
+        assert_eq!(super::full_cookie("connect.sid=x; other=y"), "connect.sid=x; other=y");
     }
 }
