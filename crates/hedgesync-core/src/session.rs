@@ -19,6 +19,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::diff::diff;
+use crate::doc::Doc;
 use crate::error::{Error, ErrorKind, Result};
 use crate::merge::{self, Merge};
 use crate::operation::{OtError, TextOperation};
@@ -231,8 +232,8 @@ pub struct Session {
     local_cursor: Option<Cursor>,
     cursor_shared: bool,
     // Document state.
-    text: String,
-    server_text: String,
+    text: Doc,
+    server_text: Doc,
     revision: u64,
     ot: Ot,
     info: NoteInfo,
@@ -260,8 +261,8 @@ impl Session {
             users: BTreeMap::new(),
             local_cursor: None,
             cursor_shared: false,
-            text: String::new(),
-            server_text: String::new(),
+            text: Doc::default(),
+            server_text: Doc::default(),
             revision: 0,
             ot: Ot::Synced,
             info: NoteInfo::default(),
@@ -301,7 +302,7 @@ impl Session {
 
     /// The document as this client sees it, local edits included.
     pub fn text(&self) -> &str {
-        &self.text
+        self.text.as_str()
     }
 
     pub fn revision(&self) -> u64 {
@@ -553,8 +554,8 @@ impl Session {
         if operation.is_noop() {
             return Ok(());
         }
-        let text = operation.apply(&self.text)?;
-        self.check_size(&text)?;
+        let text = self.text.applied(&operation)?;
+        self.check_size(text.len_utf16())?;
         self.text = text;
         self.apply_client(operation)?;
         Ok(())
@@ -562,14 +563,14 @@ impl Session {
 
     /// Replace the document with `text`, as a minimal edit.
     pub fn set_text(&mut self, text: &str, now: Timestamp) -> Result<()> {
-        let op = diff(&self.text, text);
+        let op = diff(self.text.as_str(), text);
         self.submit(op, now)
     }
 
     /// Conditional write, merge form: apply base → local on top of whatever
     /// the note holds now, keeping others' edits since `base`.
     pub fn merge(&mut self, base: &str, local: &str, now: Timestamp) -> Result<Merge> {
-        let m = merge::merge(base, local, &self.text)?;
+        let m = merge::merge(base, local, self.text.as_str())?;
         self.submit(m.operation.clone(), now)?;
         Ok(m)
     }
@@ -577,7 +578,7 @@ impl Session {
     /// Conditional write, strict form: write `local` only if the note still
     /// holds `base`. `Ok(false)` is a conflict; nothing was sent.
     pub fn replace_if_unchanged(&mut self, base: &str, local: &str, now: Timestamp) -> Result<bool> {
-        match merge::replace_if_unchanged(base, local, &self.text) {
+        match merge::replace_if_unchanged(base, local, self.text.as_str()) {
             Some(op) => self.submit(op, now).map(|()| true),
             None => Ok(false),
         }
@@ -601,9 +602,10 @@ impl Session {
         Ok(())
     }
 
-    fn check_size(&self, text: &str) -> Result<()> {
+    /// `len`: the text's length in UTF-16 units.
+    fn check_size(&self, len: usize) -> Result<()> {
         match self.config.max_note_len {
-            Some(max) if utf16_len(text) > max => {
+            Some(max) if len > max => {
                 Err(Error::new(ErrorKind::TooLarge, format!("the note is longer than the limit of {max} characters")))
             }
             _ => Ok(()),
@@ -624,7 +626,7 @@ impl Session {
                 let text = data["str"].as_str().unwrap_or_default().to_owned();
                 let revision = data["revision"].as_u64().unwrap_or(0);
                 let force = data["force"].as_bool().unwrap_or(false);
-                if let Err(e) = self.check_size(&text) {
+                if let Err(e) = self.check_size(utf16_len(&text)) {
                     self.stop(e);
                     return Ok(());
                 }
@@ -635,8 +637,8 @@ impl Session {
                 self.send_cursor();
                 if !self.ever_loaded {
                     self.ever_loaded = true;
-                    self.text = text.clone();
-                    self.server_text = text;
+                    self.text = Doc::from(text);
+                    self.server_text = self.text.clone();
                     self.revision = revision;
                     self.refresh_deadline = Some(self.now.after(self.config.refresh_wait));
                 } else if let Some(outcome) = self.reconnected(revision, text, force)? {
@@ -765,7 +767,7 @@ impl Session {
         if revision != self.revision + 1 {
             return Err(OtError(format!("expected revision {}, got {revision}", self.revision + 1)));
         }
-        let server_text = op.apply(&self.server_text)?;
+        let server_text = self.server_text.applied(&op)?;
         let (ot, local) = match &self.ot {
             Ot::Synced => (Ot::Synced, op.clone()),
             Ot::Awaiting(o) => {
@@ -778,7 +780,7 @@ impl Session {
                 (Ot::Buffered(o2, b2), op2)
             }
         };
-        let text = local.apply(&self.text)?;
+        let text = self.text.applied(&local)?;
         self.revision = revision;
         self.server_text = server_text;
         self.ot = ot;
@@ -786,8 +788,8 @@ impl Session {
         Ok(())
     }
 
-    fn set_remote_text(&mut self, text: String, operation: TextOperation, client_id: Option<String>) {
-        if let Err(e) = self.check_size(&text) {
+    fn set_remote_text(&mut self, text: Doc, operation: TextOperation, client_id: Option<String>) {
+        if let Err(e) = self.check_size(text.len_utf16()) {
             self.stop(e);
             return;
         }
@@ -808,7 +810,7 @@ impl Session {
             Ot::Synced => return Err(OtError("ack without a pending edit".into())),
             Ot::Awaiting(o) | Ot::Buffered(o, _) => o.clone(),
         };
-        self.server_text = outstanding.apply(&self.server_text)?;
+        self.server_text = self.server_text.applied(&outstanding)?;
         self.revision = revision;
         self.ack_deadline = None;
         match std::mem::replace(&mut self.ot, Ot::Synced) {
@@ -839,11 +841,11 @@ impl Session {
             Ot::Synced => unreachable!("pending edits without an outstanding one"),
         };
         // Nothing else changed: the server either has our edit or not.
-        if outstanding.apply(&self.server_text).ok().as_deref() == Some(doc.as_str()) {
+        if self.server_text.applied(&outstanding).is_ok_and(|t| t == *doc.as_str()) {
             self.ack_outstanding(revision)?;
             return Ok(Some(Resync::Acked));
         }
-        if doc == self.server_text {
+        if self.server_text == *doc.as_str() {
             self.revision = revision;
             self.send_operation(&outstanding);
             return Ok(Some(Resync::Resent));
@@ -889,7 +891,7 @@ impl Session {
             return Ok(());
         }
         let outcome = match replayed {
-            Ok(acked) if self.server_text == doc && self.revision == revision => {
+            Ok(acked) if self.server_text == *doc.as_str() && self.revision == revision => {
                 match &self.ot {
                     Ot::Awaiting(o) | Ot::Buffered(o, _) => {
                         let o = o.clone();
@@ -942,11 +944,11 @@ impl Session {
     /// text we knew.
     fn rebase(&mut self, revision: u64, doc: String) -> Result<(), OtError> {
         let pending = self.pending()?.unwrap_or_default();
-        let theirs = diff(&self.server_text, &doc);
+        let theirs = diff(self.server_text.as_str(), &doc);
         let (pending2, local) = TextOperation::transform(&pending, &theirs)?;
-        let text = local.apply(&self.text)?;
+        let text = self.text.applied(&local)?;
         self.revision = revision;
-        self.server_text = doc;
+        self.server_text = Doc::from(doc);
         self.ot = Ot::Synced;
         if !local.is_noop() {
             self.set_remote_text(text, local, None);
@@ -961,12 +963,12 @@ impl Session {
     }
 
     fn reset(&mut self, revision: u64, doc: String) {
-        let op = diff(&self.text, &doc);
+        let op = diff(self.text.as_str(), &doc);
         self.revision = revision;
-        self.server_text = doc.clone();
+        self.server_text = Doc::from(doc);
         self.ot = Ot::Synced;
         if !op.is_noop() {
-            self.set_remote_text(doc, op, None);
+            self.set_remote_text(self.server_text.clone(), op, None);
         }
     }
 

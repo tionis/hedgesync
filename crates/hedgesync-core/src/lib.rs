@@ -11,6 +11,7 @@
 pub mod api;
 pub mod cookie_store;
 pub mod diff;
+mod doc;
 pub mod error;
 pub mod merge;
 pub mod note_ref;
