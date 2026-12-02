@@ -608,7 +608,7 @@ impl Search {
 }
 
 /// Notes downloaded at once.
-const PARALLEL: usize = 6;
+const PARALLEL: usize = 16;
 
 /// Show or clear the local copy of your notes that search uses
 #[derive(Args)]
