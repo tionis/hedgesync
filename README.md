@@ -553,7 +553,9 @@ and `{CONTENT}` a block's content. Commands run through the shell, but note
 content never becomes part of the command text: each placeholder becomes a
 reference to an environment variable (`HS_1`, `HS_DOC`, ...), so text like
 `$(rm -rf ~)` in the note arrives as a literal argument. Write placeholders
-bare or inside quotes; each expands to exactly one argument.
+bare or inside quotes; each expands to exactly one argument. They expand
+as POSIX shell variables (`"${HS_1}"`), so they don't work on Windows, where
+commands run in `cmd`; commands without placeholders do.
 
 A config file holds any mix:
 

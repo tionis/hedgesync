@@ -35,7 +35,8 @@ PLACEHOLDERS (in --exec and --block commands):
   {AFTER} the text around the match, {CONTENT} a block's content. Values are
   passed as environment variables (HS_0, HS_1, HS_DOC, ...), never pasted into
   the command, so note content cannot inject shell syntax. Write them bare or
-  inside quotes; each expands to exactly one argument.
+  inside quotes; each expands to exactly one argument. Placeholders need a
+  POSIX shell (sh): on Windows, where commands run in cmd, they do not work.
 
 STREAMING:
   --stream shows an --exec command's output as it comes (LLMs, builds).

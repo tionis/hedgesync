@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `hedgesync macro --help` and the README say that macro placeholders
+  (`{1}`, `{DOC}`, ... in `--exec` and `--block` commands) need a POSIX
+  shell: on Windows, where commands run in `cmd`, they don't work.
+
 ## 3.0.0 (2026-12-02)
 
 hedgesync is now written in Rust: the CLI is a single binary, and the
