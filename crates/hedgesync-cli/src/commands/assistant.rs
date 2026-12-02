@@ -70,7 +70,7 @@ const USAGE: &str = "hedgesync assistant <url> (--agent <preset | command> | --a
 impl Assistant {
     pub fn run(self, ctx: &Context) -> Result<()> {
         let note = note_arg(&self.url)?;
-        let choice = self.agent.choose(USAGE, 300.0, false)?;
+        let choice = self.agent.choose(USAGE, 300.0, false, None)?;
         let name = self.name.clone().unwrap_or_else(|| choice.preset_name.clone().unwrap_or_else(|| "ai".into()));
         if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
             return Err(CliError::new(format!("Invalid name \"{name}\" (letters, digits, _ and - only)")));

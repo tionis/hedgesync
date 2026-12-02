@@ -13,6 +13,7 @@ mod macros;
 mod mcp;
 mod mirror;
 mod note;
+mod prank;
 mod serve;
 pub mod settings;
 mod terminal;
@@ -72,6 +73,7 @@ pub enum Command {
     Transform(transform::Transform),
     Macro(macros::Macros),
     Terminal(terminal::Terminal),
+    Prank(Box<prank::Prank>),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -121,5 +123,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Transform(c) => c.run(ctx),
         Command::Macro(c) => c.run(ctx),
         Command::Terminal(c) => c.run(ctx),
+        Command::Prank(c) => c.run(ctx),
     }
 }

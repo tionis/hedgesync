@@ -343,6 +343,8 @@ impl Assistant {
             request: request.text.clone(),
             user: user.clone(),
             name: self.options.name.clone(),
+            system: None,
+            prompt: None,
         };
         let (tx, chunks) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();

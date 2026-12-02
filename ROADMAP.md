@@ -48,6 +48,6 @@ regular use, so all of them get ported before the TypeScript CLI goes:
   (the plugin embedded in the binary), and `edit` live in Neovim.
 - [x] Agents: `mcp` (stdio, Streamable HTTP, OAuth with IndieAuth), `agent`
   setup, `assistant` (command and OpenAI-compatible agents).
-- [ ] The rest: `macro`, `transform` (pandoc), `terminal`, `prank`.
+- [x] The rest: `macro`, `transform` (pandoc), `terminal`, `prank`.
 - [ ] Distribution: release binaries, `self-update`; then retire the
   TypeScript CLI and the npm package (after the plugin's WASM release).

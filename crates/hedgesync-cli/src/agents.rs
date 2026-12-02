@@ -26,6 +26,20 @@ pub struct AgentRequest {
     pub user: Option<String>,
     /// The assistant's name, as mentioned.
     pub name: String,
+    /// Replaces the assistant's system prompt (for other uses of an agent).
+    pub system: Option<String>,
+    /// Replaces the user prompt built from note and request.
+    pub prompt: Option<String>,
+}
+
+impl AgentRequest {
+    fn system(&self) -> String {
+        self.system.clone().unwrap_or_else(|| system_prompt(&self.name))
+    }
+
+    fn prompt(&self) -> String {
+        self.prompt.clone().unwrap_or_else(|| user_prompt(self))
+    }
 }
 
 pub fn system_prompt(name: &str) -> String {
@@ -125,11 +139,22 @@ pub fn seconds(value: Option<f64>, fallback: f64, option: &str) -> Result<Durati
 }
 
 impl AgentArgs {
-    pub fn choose(&self, usage: &str, default_timeout: f64, no_tools: bool) -> Result<AgentChoice> {
+    /// The agent from the options. `claude_model`: the model for `--agent
+    /// claude` when --model is not given.
+    pub fn choose(
+        &self,
+        usage: &str,
+        default_timeout: f64,
+        no_tools: bool,
+        claude_model: Option<&str>,
+    ) -> Result<AgentChoice> {
         let timeout = seconds(self.timeout, default_timeout, "--timeout")?;
         let spec = self.agent.as_deref().filter(|s| !s.is_empty());
         let api = self.api.as_deref().filter(|s| !s.is_empty());
-        let model = self.model.clone().filter(|s| !s.is_empty());
+        let mut model = self.model.clone().filter(|s| !s.is_empty());
+        if model.is_none() && spec == Some("claude") {
+            model = claude_model.map(str::to_owned);
+        }
         match (spec, api) {
             (None, Some(api)) => {
                 let Some(model) = model else { return Err(CliError::new("--api needs --model")) };
@@ -191,6 +216,20 @@ impl Drop for TempDir {
 }
 
 impl Agent {
+    /// The whole answer.
+    pub async fn ask(&self, req: &AgentRequest, cancel: CancellationToken) -> std::result::Result<String, String> {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let collect = async {
+            let mut text = String::new();
+            while let Some(c) = rx.recv().await {
+                text.push_str(&c);
+            }
+            text
+        };
+        let (result, text) = tokio::join!(self.answer(req, cancel, tx), collect);
+        result.map(|()| text)
+    }
+
     /// Streams the answer into `out`; Err says why it failed. Stops early
     /// (Ok) when `cancel` fires or `out` is closed.
     pub async fn answer(
@@ -244,7 +283,7 @@ async fn run_command(
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("Could not start the agent ({command}): {e}"))?;
     let mut killer = crate::shell::ProcessGroup(child.id());
-    let input = format!("{}\n\n{}\n", system_prompt(&req.name), user_prompt(req));
+    let input = format!("{}\n\n{}\n", req.system(), req.prompt());
     let mut stdin = child.stdin.take().unwrap();
     tokio::spawn(async move {
         let _ = stdin.write_all(input.as_bytes()).await;
@@ -301,8 +340,8 @@ async fn run_api(
         "model": model,
         "stream": true,
         "messages": [
-            { "role": "system", "content": system_prompt(&req.name) },
-            { "role": "user", "content": user_prompt(req) },
+            { "role": "system", "content": req.system() },
+            { "role": "user", "content": req.prompt() },
         ],
     });
     let mut request = reqwest::Client::new()
@@ -376,6 +415,8 @@ mod tests {
             request: "@ai hi".into(),
             user: Some("alice".into()),
             name: "ai".into(),
+            system: None,
+            prompt: None,
         };
         let agent = Agent::Command {
             command: "cat \"$HEDGESYNC_NOTE_FILE\"; printf ' %s' \"$HEDGESYNC_REQUEST_USER\"; grep -c '<note>'".into(),
@@ -411,7 +452,7 @@ mod tests {
                 }
                 assert_eq!(v["model"], "m");
                 assert_eq!(v["stream"], true);
-                assert!(v["messages"][1]["content"].as_str().unwrap().contains("@ai hi"));
+                assert_eq!(v["messages"][1]["content"], "custom prompt @ai hi");
                 let sse = ": keep-alive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
                            data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n";
                 (axum::http::StatusCode::OK, sse.to_owned())
@@ -420,8 +461,15 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1/", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let req =
-            AgentRequest { note: "n".into(), url: "u".into(), request: "@ai hi".into(), user: None, name: "ai".into() };
+        let req = AgentRequest {
+            note: "n".into(),
+            url: "u".into(),
+            request: "@ai hi".into(),
+            user: None,
+            name: "ai".into(),
+            system: None,
+            prompt: Some("custom prompt @ai hi".into()),
+        };
         let agent = |key: &str| Agent::OpenAi {
             base_url: base.clone(),
             model: "m".into(),

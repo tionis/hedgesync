@@ -15,6 +15,7 @@ mod line_diff;
 mod macro_engine;
 mod mcp;
 mod note_assistant;
+mod prank;
 mod sections;
 mod shell;
 mod system_clipboard;
