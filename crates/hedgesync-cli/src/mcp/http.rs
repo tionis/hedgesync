@@ -20,6 +20,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use super::oauth::{OAuthOptions, OAuthServer};
 use super::server::{Scopes, Server};
 use super::tools::{Group, Tools};
 
@@ -30,6 +31,10 @@ pub struct HttpOptions {
     pub public_url: Option<String>,
     /// A fixed bearer token.
     pub token: Option<String>,
+    /// IndieAuth profile URLs allowed to sign in (turns on OAuth).
+    pub owners: Vec<String>,
+    /// The OAuth token store.
+    pub oauth_store: std::path::PathBuf,
     /// Tool groups on offer.
     pub groups: Vec<Group>,
 }
@@ -64,6 +69,8 @@ enum Auth {
     /// Loopback only, checked by host and origin.
     None,
     Token(Arc<str>),
+    /// OAuth, people signing in with IndieAuth.
+    Signin(Arc<OAuthServer>),
 }
 
 #[derive(Clone)]
@@ -83,24 +90,42 @@ fn bearer(req: &Request) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
-fn unauthorized(description: &str) -> Response {
+fn unauthorized(description: &str, resource_metadata: Option<&str>) -> Response {
     let body = json!({ "error": "invalid_token", "error_description": description }).to_string();
     let mut r = (StatusCode::UNAUTHORIZED, [(header::CONTENT_TYPE, "application/json")], body).into_response();
-    r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer error=\"invalid_token\""));
+    let mut challenge = format!("Bearer error=\"invalid_token\", error_description=\"{description}\"");
+    if let Some(url) = resource_metadata {
+        challenge.push_str(&format!(", resource_metadata=\"{url}\""));
+    }
+    if let Ok(v) = HeaderValue::from_str(&challenge) {
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+    }
     r
 }
 
 /// Checks the request's credentials and records which tools it may use.
 async fn gate(State(gate): State<Gate>, mut req: Request, next: Next) -> Response {
+    let mut groups = gate.groups.clone();
     match &gate.auth {
         Auth::None => {}
         Auth::Token(expected) => {
             if !bearer(&req).is_some_and(|t| same(t.as_bytes(), expected.as_bytes())) {
-                return unauthorized("Pass the server's token as a bearer token");
+                return unauthorized("Pass the server's token as a bearer token", None);
             }
         }
+        Auth::Signin(oauth) => {
+            let metadata = oauth.resource_metadata_url();
+            let Some(token) = bearer(&req) else {
+                return unauthorized("Sign in first (OAuth)", Some(&metadata));
+            };
+            let Some(grant) = oauth.verify(token) else {
+                return unauthorized("The access token is unknown or expired", Some(&metadata));
+            };
+            // The token's scopes pick the tool groups.
+            groups.retain(|g| grant.scopes.iter().any(|s| s == g.name()));
+        }
     }
-    req.extensions_mut().insert(Scopes(gate.groups.clone()));
+    req.extensions_mut().insert(Scopes(groups));
     next.run(req).await
 }
 
@@ -134,15 +159,28 @@ pub async fn serve(tools: Arc<Tools>, options: HttpOptions) -> Result<Running, S
     let origin = base.origin().ascii_serialization();
     let resource = format!("{origin}/mcp");
 
-    let auth = match &options.token {
-        Some(t) => Auth::Token(t.as_str().into()),
-        None => Auth::None,
+    let auth = if !options.owners.is_empty() {
+        let oauth = OAuthServer::new(OAuthOptions {
+            issuer: origin.clone(),
+            resource: resource.clone(),
+            owners: options.owners.clone(),
+            scopes: options.groups.iter().map(|g| g.name().to_owned()).collect(),
+            store_path: options.oauth_store.clone(),
+            // Local client ids only for a server that is itself local (development).
+            allow_local_clients: base.scheme() == "http" && base.host_str().is_some_and(is_loopback),
+        })?;
+        Auth::Signin(Arc::new(oauth))
+    } else {
+        match &options.token {
+            Some(t) => Auth::Token(t.as_str().into()),
+            None => Auth::None,
+        }
     };
     let stop = CancellationToken::new();
     let mut config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_cancellation_token(stop.child_token());
-    config = match auth {
+    config = match &auth {
         // Without authentication a web page could reach a loopback server
         // through DNS rebinding or a cross-site request: only our own host
         // names and origins.
@@ -165,13 +203,31 @@ pub async fn serve(tools: Arc<Tools>, options: HttpOptions) -> Result<Running, S
         Arc::new(LocalSessionManager::default()),
         config,
     );
+    let oauth = match &auth {
+        Auth::Signin(o) => Some(o.clone()),
+        _ => None,
+    };
     let gate_state = Gate { auth, groups: options.groups.clone() };
     let welcome = format!("hedgesync MCP server. Connect your agent to {resource}\n");
     let app = Router::new()
         .nest_service("/mcp", mcp)
         .layer(axum::middleware::from_fn_with_state(gate_state, gate))
         .route("/", get(move || async move { ([(header::CONTENT_TYPE, "text/plain")], welcome) }))
-        .fallback(|| async { (StatusCode::NOT_FOUND, "Not found\n") });
+        .fallback(move |req: Request| {
+            let oauth = oauth.clone();
+            async move {
+                if let Some(oauth) = oauth {
+                    let (parts, body) = req.into_parts();
+                    let body = axum::body::to_bytes(body, 64 * 1024).await.unwrap_or_default();
+                    let body = String::from_utf8_lossy(&body);
+                    let query = parts.uri.query().unwrap_or("");
+                    if let Some(r) = oauth.route(&parts.method, parts.uri.path(), query, &body).await {
+                        return r;
+                    }
+                }
+                (StatusCode::NOT_FOUND, "Not found\n").into_response()
+            }
+        });
     let shutdown = stop.clone();
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).with_graceful_shutdown(async move { shutdown.cancelled().await }).await;

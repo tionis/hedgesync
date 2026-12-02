@@ -333,3 +333,169 @@ fn http_refuses_public_interfaces_without_auth() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("without authentication"));
 }
+
+/// A person's website with an IndieAuth server that signs anyone in as it.
+fn fake_indieauth_site() -> String {
+    use axum::extract::{Query, State};
+    use axum::response::{Html, IntoResponse, Redirect};
+    use axum::routing::get;
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std_listener.set_nonblocking(true).unwrap();
+    let site = format!("http://{}/", std_listener.local_addr().unwrap());
+    let me = site.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/",
+                    get(|| async {
+                        Html(r#"<html><head><link rel="authorization_endpoint" href="/auth"></head></html>"#)
+                    }),
+                )
+                .route(
+                    "/auth",
+                    get(|Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                        // Signed in: back to the client with a code.
+                        Redirect::to(&format!("{}?code=c0de&state={}", q["redirect_uri"], q["state"])).into_response()
+                    })
+                    .post(|State(me): State<String>, body: String| async move {
+                        assert!(body.contains("code=c0de") && body.contains("code_verifier="), "{body}");
+                        axum::Json(json!({ "me": me }))
+                    }),
+                )
+                .with_state(me);
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    site
+}
+
+#[test]
+fn http_with_oauth_and_indieauth() {
+    let site = fake_indieauth_site();
+    let mcp = HttpMcp::start(&["--owner", &site, "--tools", "read,edit"]);
+    let base = mcp.url.trim_end_matches("/mcp").to_owned();
+    let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let query = |location: &str, key: &str| -> Option<String> {
+        url::Url::parse(location).unwrap().query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned())
+    };
+
+    // Without a token: 401, pointing at the resource metadata.
+    let (status, _) = mcp.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]);
+    assert_eq!(status, 401);
+    let meta: Value = client
+        .get(format!("{base}/.well-known/oauth-protected-resource/mcp"))
+        .send()
+        .unwrap()
+        .text()
+        .unwrap()
+        .parse::<Value>()
+        .unwrap();
+    assert_eq!(meta["resource"], mcp.url);
+    let server_meta: Value = client
+        .get(format!("{base}/.well-known/oauth-authorization-server"))
+        .send()
+        .unwrap()
+        .text()
+        .unwrap()
+        .parse::<Value>()
+        .unwrap();
+    assert_eq!(server_meta["scopes_supported"], json!(["read", "edit"]));
+
+    // Register, then authorize with PKCE, asking for read only.
+    let reg: Value = client
+        .post(format!("{base}/oauth/register"))
+        .header("content-type", "application/json")
+        .body(json!({ "redirect_uris": ["http://127.0.0.1/cb"], "client_name": "Test agent" }).to_string())
+        .send()
+        .unwrap()
+        .text()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let client_id = reg["client_id"].as_str().unwrap().to_owned();
+    let verifier = "a-long-enough-code-verifier-for-this-test-0123456789";
+    use base64::Engine;
+    use sha2::Digest;
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier));
+    let redirect_uri = "http://127.0.0.1:4567/cb";
+    let consent = client
+        .get(format!("{base}/oauth/authorize"))
+        .query(&[
+            ("response_type", "code"),
+            ("client_id", &client_id),
+            ("redirect_uri", redirect_uri),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("state", "st"),
+            ("scope", "read"),
+        ])
+        .send()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(consent.contains("Allow Test agent"), "{consent}");
+    let request = consent.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+
+    // Allow, signing in with the website: off to its IndieAuth server and back.
+    let res = client
+        .post(format!("{base}/oauth/authorize"))
+        .form(&[("request", request.as_str()), ("decision", "allow"), ("me", site.as_str())])
+        .send()
+        .unwrap();
+    assert_eq!(res.status(), 302, "{}", res.text().unwrap());
+    let to_indieauth = res.headers()["location"].to_str().unwrap().to_owned();
+    assert!(to_indieauth.starts_with(&format!("{site}auth?")), "{to_indieauth}");
+    let res = client.get(&to_indieauth).send().unwrap();
+    let to_callback = res.headers()["location"].to_str().unwrap().to_owned();
+    let res = client.get(&to_callback).send().unwrap();
+    assert_eq!(res.status(), 302);
+    let to_client = res.headers()["location"].to_str().unwrap().to_owned();
+    assert!(to_client.starts_with(redirect_uri), "{to_client}");
+    assert_eq!(query(&to_client, "state").as_deref(), Some("st"));
+    let code = query(&to_client, "code").unwrap_or_else(|| panic!("no code: {to_client}"));
+
+    // The code for tokens: a wrong verifier fails, the right one works once.
+    let exchange = |verifier: &str| -> (u16, Value) {
+        let res = client
+            .post(format!("{base}/oauth/token"))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("client_id", client_id.as_str()),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .unwrap();
+        (res.status().as_u16(), res.text().unwrap().parse().unwrap())
+    };
+    let (status, tokens) = exchange(verifier);
+    assert_eq!(status, 200, "{tokens}");
+    assert_eq!(tokens["scope"], "read");
+    let (status, _) = exchange(verifier);
+    assert_eq!(status, 400, "codes are single use");
+
+    // The token's scope limits the tools.
+    let bearer = format!("Bearer {}", tokens["access_token"].as_str().unwrap());
+    let names = mcp.tool_names(&[("authorization", bearer.as_str())]);
+    assert_eq!(names, ["list_notes", "search_notes", "read_note", "wait_for_change"]);
+
+    // Refresh tokens rotate.
+    let refresh = |token: &str| {
+        let res = client
+            .post(format!("{base}/oauth/token"))
+            .form(&[("grant_type", "refresh_token"), ("refresh_token", token), ("client_id", client_id.as_str())])
+            .send()
+            .unwrap();
+        (res.status().as_u16(), res.text().unwrap().parse::<Value>().unwrap())
+    };
+    let old = tokens["refresh_token"].as_str().unwrap();
+    let (status, fresh) = refresh(old);
+    assert_eq!(status, 200, "{fresh}");
+    assert_eq!(refresh(old).0, 400, "a used refresh token is gone");
+    let bearer = format!("Bearer {}", fresh["access_token"].as_str().unwrap());
+    assert_eq!(mcp.tool_names(&[("authorization", bearer.as_str())]).len(), 4);
+}

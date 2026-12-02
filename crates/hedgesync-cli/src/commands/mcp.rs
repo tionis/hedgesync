@@ -19,8 +19,14 @@ use crate::mcp::tools::{group_names, Group, ToolOptions, Tools};
   claude mcp add hedgesync -- hedgesync mcp --server https://md.example.com
 
 or over HTTP (--http, Streamable HTTP at /mcp), for agents elsewhere and
-hosted ones. Without --token the server only listens on loopback, and only
-answers requests for localhost (no web page can reach it).
+hosted ones. Without --token or --owner the server only listens on
+loopback, and only answers requests for localhost (no web page can reach it).
+
+With --owner, agents sign in like apps do (OAuth 2.1: PKCE, client metadata
+documents or dynamic registration, refresh tokens). The person approves the
+agent and proves who they are with IndieAuth (their website names their
+IndieAuth server). The scopes read, edit and create pick the tool groups an
+agent gets. Tokens are stored (hashed) in mcp-oauth.json next to your logins.
 
 Edits go through live sessions, like a person typing: they merge with
 concurrent edits, appear in everyone's editor at once, and the agent's cursor
@@ -47,7 +53,10 @@ EXAMPLES:
   claude mcp add hedgedoc -- hedgesync mcp -s https://md.example.com --read-only
   # Over HTTP, for scripts that know the token
   hedgesync mcp --http 8788 --token \"$(openssl rand -hex 24)\"
-  claude mcp add --transport http hedgedoc http://127.0.0.1:8788/mcp")]
+  claude mcp add --transport http hedgedoc http://127.0.0.1:8788/mcp
+  # On a server, behind a reverse proxy, for you only
+  hedgesync mcp --http 8788 --public-url https://mcp.example.com --owner https://you.example.com
+  claude mcp add --transport http hedgedoc https://mcp.example.com/mcp")]
 pub struct Mcp {
     /// Default server for listing, searching and creating notes
     #[arg(short, long, value_name = "URL")]
@@ -69,6 +78,10 @@ pub struct Mcp {
     /// With --http: require this bearer token
     #[arg(long, value_name = "TOKEN", env = "HEDGESYNC_MCP_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// With --http: require OAuth sign-in by this person (repeatable): their
+    /// website, checked with IndieAuth
+    #[arg(long, value_name = "URL")]
+    owner: Vec<String>,
     /// With --http: where clients reach the server, e.g. behind a reverse
     /// proxy: https://mcp.example.com (an origin)
     #[arg(long, value_name = "URL")]
@@ -112,8 +125,9 @@ impl Mcp {
 
     pub fn run(self, ctx: &Context) -> Result<()> {
         let options = self.tool_options()?;
-        if self.http.is_none() && self.public_url.is_some() {
-            return Err(CliError::new("--public-url goes with --http"));
+        if self.http.is_none() && (self.public_url.is_some() || !self.owner.is_empty()) {
+            let option = if self.public_url.is_some() { "--public-url" } else { "--owner" };
+            return Err(CliError::new(format!("{option} goes with --http")));
         }
         let http = match &self.http {
             None => None,
@@ -149,9 +163,23 @@ impl Mcp {
             CliError::new(format!("Invalid --http \"{spec}\"")).hint("Use --http <port> or --http <host>:<port>")
         })?;
         let token = self.token.clone().filter(|t| !t.is_empty());
-        if token.is_none() && !is_loopback(&host) {
+        let owners: Vec<String> = self.owner.iter().filter(|o| !o.trim().is_empty()).cloned().collect();
+        if token.is_some() && !owners.is_empty() {
+            return Err(CliError::new("Use either --token or --owner, not both"));
+        }
+        if token.is_none() && owners.is_empty() && !is_loopback(&host) {
             return Err(CliError::new(format!("Refusing to serve {host} without authentication"))
-                .hint("Add --token <secret>, or listen on 127.0.0.1"));
+                .hint("Add --owner <your website> (OAuth) or --token <secret>, or listen on 127.0.0.1"));
+        }
+        if !owners.is_empty() && self.public_url.is_none() && !is_loopback(&host) {
+            return Err(CliError::new("--owner needs --public-url")
+                .hint("The URL clients reach this server at, e.g. https://mcp.example.com"));
+        }
+        for o in &owners {
+            if crate::mcp::oauth::canonical_profile(o).is_none() {
+                return Err(CliError::new(format!("Invalid --owner \"{o}\""))
+                    .hint("Use your website, e.g. https://you.example.com"));
+            }
         }
         if let Some(p) = &self.public_url {
             let url = url::Url::parse(p).map_err(|_| CliError::new(format!("Invalid --public-url \"{p}\"")))?;
@@ -159,12 +187,30 @@ impl Mcp {
                 return Err(CliError::new("--public-url must use https (except on localhost)"));
             }
         }
-        Ok(HttpOptions { host, port, public_url: self.public_url.clone(), token, groups: options.groups.clone() })
+        // Next to the logins, like the TypeScript CLI's.
+        let oauth_store = hedgesync_core::cookie_store::default_path()
+            .and_then(|p| p.parent().map(|d| d.join("mcp-oauth.json")))
+            .ok_or_else(|| CliError::new("Cannot find the configuration directory for mcp-oauth.json"))?;
+        Ok(HttpOptions {
+            host,
+            port,
+            public_url: self.public_url.clone(),
+            token,
+            owners,
+            oauth_store,
+            groups: options.groups.clone(),
+        })
     }
 }
 
 async fn serve_http(ctx: &Context, tools: std::sync::Arc<Tools>, options: HttpOptions) -> Result<()> {
-    let auth = if options.token.is_some() { " (bearer token)" } else { " (no authentication, this machine only)" };
+    let auth = if !options.owners.is_empty() {
+        format!(" (OAuth, sign-in: {})", options.owners.join(", "))
+    } else if options.token.is_some() {
+        " (bearer token)".to_owned()
+    } else {
+        " (no authentication, this machine only)".to_owned()
+    };
     let groups: Vec<&str> = options.groups.iter().map(|g| g.name()).collect();
     let running = crate::mcp::http::serve(tools.clone(), options).await.map_err(CliError::new)?;
     ctx.info(&format!("MCP server at {}{auth}", running.url));
