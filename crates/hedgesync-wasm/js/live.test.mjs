@@ -1,5 +1,5 @@
 // The WASM session in Node against the Rust test server.
-// Run: node --test crates/hedgesync-wasm/js/ (after building pkg/ and
+// Run: node --test crates/hedgesync-wasm/js/*.test.mjs (after building pkg/ and
 // `cargo build -p hedgesync-testserver`).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';

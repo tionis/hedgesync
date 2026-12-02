@@ -88,7 +88,7 @@ jobs:
         run: |
           crates/hedgesync-wasm/build.sh
           cargo build -p hedgesync-testserver --locked
-          node --test crates/hedgesync-wasm/js/
+          node --test crates/hedgesync-wasm/js/*.test.mjs
 
   rust-binaries:
     name: Rust binary (${{ matrix.asset }})

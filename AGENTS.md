@@ -14,7 +14,7 @@ cargo fmt --all
 cargo run -p hedgesync-cli -- <command>         # the CLI
 cargo build --profile dist -p hedgesync-cli     # a release binary (LTO, stripped)
 crates/hedgesync-wasm/build.sh && cargo build -p hedgesync-testserver \
-  && node --test crates/hedgesync-wasm/js/      # the WASM build, tested in Node
+  && node --test crates/hedgesync-wasm/js/*.test.mjs   # the WASM build, tested in Node
 ```
 
 Run one test with `cargo test -p hedgesync-cli --test mcp <name>`. The
