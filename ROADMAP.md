@@ -33,16 +33,13 @@ Free to redesign (no drop-in compatibility needed). Decisions:
 Order (each step ships a usable binary). Every command group is in
 regular use, so all of them get ported before the TypeScript CLI goes:
 
-- [ ] Skeleton: crate, clap, config, errors, output; `login` (email/LDAP,
-  browser cookies), `sessions`, `api`/`document`, `info`, `notes`,
-  `revisions`, `settings` (public URLs).
-  - [x] Crate, global options (`--json`, `--cookie`, `-H`, ...), errors
-    with hints (JSON under `--json`), tests against the Rust stand-in.
-  - [x] `get`, `set`, `append`, `prepend`, `info`, `download`, `publish`, `me`.
-  - [x] `insert`, `replace`, `line`, `users`, `authors`, `meta`,
-    `permission`, `delete`; `get --authors`.
-  - [ ] `login`, `logout`, `sessions`; `list`, `search`, `create`, `upload`,
-    `revisions`, `export`, `history`, `pin`/`unpin`, `status`.
+- [x] Skeleton: crate, clap, global options, errors with hints (JSON under
+  `--json`), tests against the Rust stand-in; the note commands (`get`,
+  `set`, `append`, `prepend`, `insert`, `replace`, `line`, `info`, `users`,
+  `authors`, `meta`, `permission`, `delete`), `login` (email/LDAP, browser
+  cookies), `logout`, `sessions`, and the HTTP commands (`list`, `search`,
+  `download`, `create`, `upload`, `publish`, `revisions`, `me`, `export`,
+  `history`, `pin`/`unpin`, `history-delete`, `status`).
 - [ ] Live editing: `watch`, `edit` (editor and stdin), `exec` (redesigned),
   `mirror`, `share`, `clip`, `serve`.
 - [ ] Editors: `bridge` (the Neovim plugin's protocol), `editor` install.

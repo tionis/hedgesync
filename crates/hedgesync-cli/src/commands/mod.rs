@@ -1,7 +1,7 @@
 //! The commands, one module per group.
 
 mod auth;
-mod http;
+pub mod http;
 mod note;
 pub mod settings;
 
@@ -30,9 +30,20 @@ pub enum Command {
     Login(auth::Login),
     Logout(auth::Logout),
     Sessions(auth::Sessions),
+    List(http::List),
+    Search(http::Search),
     Download(http::Download),
+    Create(http::Create),
+    Upload(http::Upload),
     Publish(http::Publish),
+    Revisions(http::Revisions),
     Me(http::Me),
+    Export(http::Export),
+    History(http::History),
+    Pin(http::Pin),
+    Unpin(http::Unpin),
+    HistoryDelete(http::HistoryDelete),
+    Status(http::Status),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -53,8 +64,19 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Login(c) => c.run(ctx),
         Command::Logout(c) => c.run(ctx),
         Command::Sessions(c) => c.run(ctx),
+        Command::List(c) => c.run(ctx),
+        Command::Search(c) => c.run(ctx),
         Command::Download(c) => c.run(ctx),
+        Command::Create(c) => c.run(ctx),
+        Command::Upload(c) => c.run(ctx),
         Command::Publish(c) => c.run(ctx),
+        Command::Revisions(c) => c.run(ctx),
         Command::Me(c) => c.run(ctx),
+        Command::Export(c) => c.run(ctx),
+        Command::History(c) => c.run(ctx),
+        Command::Pin(c) => c.run(ctx),
+        Command::Unpin(c) => c.run(ctx),
+        Command::HistoryDelete(c) => c.run(ctx),
+        Command::Status(c) => c.run(ctx),
     }
 }

@@ -324,3 +324,85 @@ fn refresh_reports_expired_sessions() {
     assert_eq!(run.json()["results"][0]["result"], "expired");
     assert_eq!(run.json()["results"][0]["detail"], "log in again");
 }
+
+#[test]
+fn create_list_search_and_history() {
+    let server = TestServer::start_with(hedgesync_testserver::Config { free_url: true, ..Default::default() });
+    let s = server.url();
+    fn with<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        [args, &["-c", "connect.sid=good"][..]].concat()
+    }
+    let run = hedgesync(&with(&["create", s, "-n", "plans", "-p", "private"]), Some("# Plans\nship it\n")).ok();
+    assert_eq!(run.stdout().trim(), format!("{s}/plans"));
+    assert_eq!(server.permission("plans"), "private");
+    let json = hedgesync(&with(&["create", s, "--json"]), Some("# Other\nnothing\n")).ok().json();
+    let other = json["noteId"].as_str().unwrap().to_owned();
+    assert_eq!(server.text(&other).unwrap(), "# Other\nnothing\n");
+
+    // Opening a note while signed in puts it into the history.
+    hedgesync(&with(&["get", &url(&server, "plans")]), None).ok();
+    hedgesync(&with(&["get", &url(&server, &other)]), None).ok();
+    hedgesync(&with(&["pin", &url(&server, "plans")]), None).ok();
+    let json = hedgesync(&with(&["list", s, "--json"]), None).ok().json();
+    assert_eq!(json["count"], 2);
+    assert_eq!(json["notes"][0]["pinned"], true, "pinned first");
+    let run = hedgesync(&with(&["ls", s, "-q", "--pinned"]), None).ok();
+    assert_eq!(run.stdout().trim(), format!("{s}/plans"));
+
+    let json = hedgesync(&with(&["search", s, "SHIP", "-i", "--json"]), None).ok().json();
+    assert_eq!(json["count"], 1);
+    assert_eq!(json["notes"][0]["lines"][0]["line"], 2);
+    let run = hedgesync(&with(&["search", s, "absent"]), None).fails();
+    assert!(run.stderr().contains("0 of 2 note(s) match"), "{}", run.stderr());
+
+    hedgesync(&with(&["history-delete", &url(&server, &other)]), None).ok();
+    assert_eq!(server.history("u1"), ["plans"]);
+    hedgesync(&with(&["history", s, "--clear"]), None).ok();
+    assert!(server.history("u1").is_empty());
+}
+
+#[test]
+fn revisions_list_diff_restore() {
+    let server = TestServer::start();
+    server.add_note("n", "one\ntwo\nthree\n");
+    server.add_revision("n", 1_700_000_000_000, "one\n");
+    server.add_revision("n", 1_700_000_100_000, "one\ntwo\n");
+    let u = url(&server, "n");
+    let json = hedgesync(&["revisions", &u, "--json"], None).ok().json();
+    assert_eq!(json["count"], 2);
+    assert_eq!(json["revisions"][0]["time"], 1_700_000_100_000_i64, "newest first");
+    let run = hedgesync(&["revisions", &u, "~1"], None).ok();
+    assert_eq!(run.stdout(), "one\n");
+    let run = hedgesync(&["revisions", &u, "~0", "--diff"], None).ok();
+    assert!(run.stdout().contains("+++ current\n@@ -1,3 +1,4 @@\n one\n two\n+three\n"), "{}", run.stdout());
+    let json = hedgesync(&["revisions", &u, "1700000000000", "--restore", "--json"], None).ok().json();
+    assert_eq!((json["added"].clone(), json["removed"].clone()), (0.into(), 2.into()));
+    assert_eq!(server.text("n").unwrap(), "one\n");
+    let run = hedgesync(&["revisions", &u, "~5"], None).fails();
+    assert!(run.stderr().contains("2 revision(s)"), "{}", run.stderr());
+}
+
+#[test]
+fn upload_export_status_links() {
+    let server = TestServer::start();
+    server.add_note("n", "x");
+    let dir = cookie_file().parent().unwrap().to_owned();
+    let image = dir.join("my [shot].png");
+    std::fs::write(&image, b"\x89PNG data").unwrap();
+    let run = hedgesync(&["upload", server.url(), image.to_str().unwrap()], None).ok();
+    assert!(run.stdout().starts_with("![my shot](http://"), "{}", run.stdout());
+    assert_eq!(server.uploads()[0].1, "image/png");
+    assert_eq!(server.uploads()[0].2, b"\x89PNG data");
+
+    let zip = dir.join("notes.zip");
+    hedgesync(&["export", server.url(), "-o", zip.to_str().unwrap(), "-c", "connect.sid=good"], None).ok();
+    assert!(std::fs::read(&zip).unwrap().starts_with(b"PK"));
+
+    let json = hedgesync(&["status", server.url(), "--json"], None).ok().json();
+    assert_eq!(json["server"]["version"], "1.10.8");
+    assert_eq!(json["status"]["notesCount"], 1);
+
+    let json = hedgesync(&["links", &url(&server, "n"), "--json"], None).ok().json();
+    assert_eq!(json["slide"], format!("{}/p/n", server.url()));
+    assert_eq!(json["view"], format!("{}/n?view", server.url()));
+}

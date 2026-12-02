@@ -162,8 +162,26 @@ impl Context {
     /// Open a realtime session to a note.
     pub fn open(&self, note: &NoteRef) -> Result<LiveSession> {
         self.info(&self.paint("2", &format!("Connecting to {}...", note.url())));
-        let live = self.client(&note.server_url, false)?.open(&note.note_id)?;
-        Ok(live)
+        let client = self.client(&note.server_url, false)?;
+        client.open(&note.note_id).map_err(|e| {
+            use crate::commands::http::{detect_server, ServerKind};
+            use hedgesync_core::ErrorKind;
+            if !matches!(e.kind(), ErrorKind::Timeout | ErrorKind::IncompatibleServer | ErrorKind::Protocol) {
+                return CliError::from(e);
+            }
+            // A HedgeDoc 2 server never answers the Socket.IO handshake; say so.
+            match self.anonymous_client(&note.server_url).map(|c| detect_server(&c)) {
+                Ok(ServerKind::HedgeDoc2(v)) => CliError::new(format!(
+                    "{} runs HedgeDoc {v}, which hedgesync does not support yet",
+                    note.server_url
+                ))
+                .hint("Only HedgeDoc 1.x realtime editing is implemented so far."),
+                Ok(ServerKind::Unknown) => {
+                    CliError::from(e).hint(format!("{} does not look like a HedgeDoc server.", note.server_url))
+                }
+                _ => CliError::from(e),
+            }
+        })
     }
 
     /// Open a session that will edit the note: fails early without permission.

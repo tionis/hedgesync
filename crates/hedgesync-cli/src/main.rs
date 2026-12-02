@@ -5,6 +5,7 @@ mod commands;
 mod context;
 mod error;
 mod frontmatter;
+mod line_diff;
 
 use std::process::ExitCode;
 
