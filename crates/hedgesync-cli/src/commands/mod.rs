@@ -15,6 +15,7 @@ mod mirror;
 mod note;
 mod serve;
 pub mod settings;
+mod terminal;
 mod transform;
 
 use clap::Subcommand;
@@ -70,6 +71,7 @@ pub enum Command {
     Assistant(assistant::Assistant),
     Transform(transform::Transform),
     Macro(macros::Macros),
+    Terminal(terminal::Terminal),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -118,5 +120,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Assistant(c) => c.run(ctx),
         Command::Transform(c) => c.run(ctx),
         Command::Macro(c) => c.run(ctx),
+        Command::Terminal(c) => c.run(ctx),
     }
 }

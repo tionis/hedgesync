@@ -18,6 +18,7 @@ mod note_assistant;
 mod sections;
 mod shell;
 mod system_clipboard;
+mod terminal;
 
 use std::process::ExitCode;
 

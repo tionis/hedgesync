@@ -101,6 +101,20 @@ impl ProcessGroup {
     }
 }
 
+impl ProcessGroup {
+    /// Kills with SIGKILL (a command that ignores SIGTERM, after a timeout).
+    pub fn kill_hard(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take() {
+            // SAFETY: signalling the process group created for the command.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+        self.kill();
+    }
+}
+
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         self.kill();
