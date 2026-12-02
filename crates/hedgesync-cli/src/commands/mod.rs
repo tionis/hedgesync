@@ -1,5 +1,6 @@
 //! The commands, one module per group.
 
+mod agent;
 mod auth;
 mod bridge;
 mod clip;
@@ -62,6 +63,7 @@ pub enum Command {
     Bridge(bridge::Bridge),
     Editor(editor::Editor),
     Mcp(mcp::Mcp),
+    Agent(agent::Agent),
 }
 
 pub fn run(ctx: &Context, command: Command) -> Result<()> {
@@ -106,5 +108,6 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Bridge(c) => c.run(ctx),
         Command::Editor(c) => c.run(ctx),
         Command::Mcp(c) => c.run(ctx),
+        Command::Agent(c) => c.run(ctx),
     }
 }

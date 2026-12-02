@@ -198,12 +198,18 @@ pub fn is_neovim(editor: &str) -> bool {
 fn plugin_dir_for_session(ctx: &Context) -> Result<PathBuf> {
     use crate::commands::editor::{self, State};
     let installed = editor::default_dir();
-    let info = editor::inspect(&installed);
+    let info = editor::inspect(&installed, editor::NVIM_PLUGIN_FILES);
     let changed = !info.edited.is_empty() || !info.missing.is_empty();
     match info.state {
         State::Current => return Ok(installed),
         State::Outdated if !changed => {
-            editor::install(&installed, false, &editor::lazy_spec_file(&installed, true), None)?;
+            editor::install(
+                &installed,
+                editor::NVIM_PLUGIN_FILES,
+                false,
+                &editor::lazy_spec_file(&installed, true),
+                None,
+            )?;
             ctx.info(&ctx.paint("2", &format!("Updated the installed Neovim plugin to {}", env!("CARGO_PKG_VERSION"))));
             return Ok(installed);
         }
@@ -228,8 +234,8 @@ fn plugin_dir_for_session(ctx: &Context) -> Result<PathBuf> {
         env!("CARGO_PKG_VERSION"),
         &editor::sha256(all.as_bytes())[..12]
     ));
-    if editor::inspect(&dir).state != State::Current {
-        editor::install(&dir, true, "", None)?;
+    if editor::inspect(&dir, editor::NVIM_PLUGIN_FILES).state != State::Current {
+        editor::install(&dir, editor::NVIM_PLUGIN_FILES, true, "", None)?;
     }
     Ok(dir)
 }

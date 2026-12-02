@@ -22,8 +22,11 @@ use crate::bridge::PROTOCOL;
 use crate::context::{iso_time, Context};
 use crate::error::{CliError, Result};
 
+/// Bundled files, by path relative to the install directory.
+pub type Files = &'static [(&'static str, &'static str)];
+
 /// The Neovim plugin's files, by path relative to the plugin root.
-pub const NVIM_PLUGIN_FILES: &[(&str, &str)] = &[
+pub const NVIM_PLUGIN_FILES: Files = &[
     ("README.md", include_str!("../../../../editors/nvim/README.md")),
     ("lua/hedgesync/health.lua", include_str!("../../../../editors/nvim/lua/hedgesync/health.lua")),
     ("lua/hedgesync/init.lua", include_str!("../../../../editors/nvim/lua/hedgesync/init.lua")),
@@ -111,7 +114,7 @@ pub(crate) enum State {
 }
 
 impl State {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             State::Missing => "missing",
             State::Unmanaged => "unmanaged",
@@ -123,7 +126,7 @@ impl State {
 
 pub(crate) struct Inspection {
     pub state: State,
-    version: Option<String>,
+    pub version: Option<String>,
     pub edited: Vec<String>,
     pub missing: Vec<String>,
     lazy_spec: Option<PathBuf>,
@@ -205,7 +208,7 @@ fn read_marker(dir: &Path) -> Option<Marker> {
     serde_json::from_slice(&std::fs::read(dir.join(MARKER)).ok()?).ok()
 }
 
-pub(crate) fn inspect(dir: &Path) -> Inspection {
+pub(crate) fn inspect(dir: &Path, files: Files) -> Inspection {
     let mut i = Inspection {
         state: State::Missing,
         version: None,
@@ -228,8 +231,8 @@ pub(crate) fn inspect(dir: &Path) -> Inspection {
             Some(_) => {}
         }
     }
-    let same_files = NVIM_PLUGIN_FILES.len() == marker.files.len()
-        && NVIM_PLUGIN_FILES.iter().all(|(p, c)| marker.files.get(*p) == Some(&sha256(c.as_bytes())));
+    let same_files = files.len() == marker.files.len()
+        && files.iter().all(|(p, c)| marker.files.get(*p) == Some(&sha256(c.as_bytes())));
     i.state = if same_files && i.edited.is_empty() && i.missing.is_empty() { State::Current } else { State::Outdated };
     i.version = Some(marker.version);
     // A deleted spec is a choice, not damage: it is just no longer managed.
@@ -263,8 +266,14 @@ fn prune_empty_dirs(stop: &Path, from: &Path) {
 
 /// Write the bundled files to `dir`, removing files a previous install left
 /// that are no longer bundled.
-pub(crate) fn install(dir: &Path, force: bool, spec_content: &str, spec_path: Option<&Path>) -> Result<Inspection> {
-    let before = inspect(dir);
+pub(crate) fn install(
+    dir: &Path,
+    bundled: Files,
+    force: bool,
+    spec_content: &str,
+    spec_path: Option<&Path>,
+) -> Result<Inspection> {
+    let before = inspect(dir, bundled);
     if before.state == State::Unmanaged && !force {
         return Err(CliError::new(format!("{} exists but was not installed by hedgesync", dir.display()))
             .hint("Remove it, pick another --dir, or pass --force to overwrite."));
@@ -290,7 +299,7 @@ pub(crate) fn install(dir: &Path, force: bool, spec_content: &str, spec_path: Op
         None => recorded.as_ref().filter(|r| unedited(&r.path)).map(|r| r.path.clone()),
     };
     let mut files = BTreeMap::new();
-    for (path, content) in NVIM_PLUGIN_FILES {
+    for (path, content) in bundled {
         write(&dir.join(path), content.as_bytes())?;
         files.insert(path.to_string(), sha256(content.as_bytes()));
     }
@@ -318,11 +327,11 @@ pub(crate) fn install(dir: &Path, force: bool, spec_content: &str, spec_path: Op
         lazy_spec,
     };
     write(&dir.join(MARKER), format!("{}\n", serde_json::to_string_pretty(&marker).unwrap()).as_bytes())?;
-    Ok(inspect(dir))
+    Ok(inspect(dir, bundled))
 }
 
 /// Remove a copy hedgesync installed (its files only; anything else added there stays).
-fn uninstall(dir: &Path, force: bool) -> Result<()> {
+pub(crate) fn uninstall(dir: &Path, bundled: Files, force: bool) -> Result<()> {
     if !dir.exists() {
         return Err(CliError::new(format!("Nothing installed at {}", dir.display())));
     }
@@ -332,7 +341,7 @@ fn uninstall(dir: &Path, force: bool) -> Result<()> {
             dir.display()
         )));
     };
-    let edited = inspect(dir).edited;
+    let edited = inspect(dir, bundled).edited;
     if !edited.is_empty() && !force {
         return Err(CliError::new(format!("The installed copy has local changes: {}", edited.join(", ")))
             .hint("Pass --force to remove it anyway."));
@@ -371,7 +380,7 @@ impl Editor {
                 ctx.result(json!({ "dir": dir }), || println!("{}", dir.display()));
             }
             Action::Status => {
-                let info = inspect(&dir);
+                let info = inspect(&dir, NVIM_PLUGIN_FILES);
                 let data = json!({
                     "dir": dir, "state": info.state.name(), "version": info.version, "edited": info.edited,
                     "missing": info.missing, "lazySpec": info.lazy_spec, "lazySpecEdited": info.lazy_spec.as_ref().map(|_| info.lazy_spec_edited),
@@ -425,7 +434,7 @@ impl Editor {
                 }
             }
             Action::Install => {
-                let before = inspect(&dir);
+                let before = inspect(&dir, NVIM_PLUGIN_FILES);
                 let spec_path = match (&self.lazy_file, self.lazy) {
                     (Some(f), _) => Some(std::path::absolute(f).unwrap_or_else(|_| f.clone())),
                     (None, true) => Some(default_lazy_spec_path()),
@@ -433,7 +442,7 @@ impl Editor {
                 };
                 let content = lazy_spec_file(&dir, !custom);
                 let spec_before = spec_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
-                let info = install(&dir, self.force, &content, spec_path.as_deref())?;
+                let info = install(&dir, NVIM_PLUGIN_FILES, self.force, &content, spec_path.as_deref())?;
                 let action = match before.state {
                     State::Missing => "installed",
                     State::Current => "unchanged",
@@ -469,8 +478,8 @@ impl Editor {
                 });
             }
             Action::Uninstall => {
-                let spec = if dir.exists() { inspect(&dir).lazy_spec } else { None };
-                uninstall(&dir, self.force)?;
+                let spec = if dir.exists() { inspect(&dir, NVIM_PLUGIN_FILES).lazy_spec } else { None };
+                uninstall(&dir, NVIM_PLUGIN_FILES, self.force)?;
                 let kept = spec.as_ref().filter(|s| s.exists());
                 let mut data = json!({ "action": "uninstalled", "dir": dir });
                 if let Some(k) = kept {
@@ -525,18 +534,18 @@ mod tests {
         let dir = tmp.join("pack/hedgesync/start/hedgesync.nvim");
         let spec = tmp.join("config/lua/plugins/hedgesync.lua");
         let content = lazy_spec_file(&dir, false);
-        assert!(inspect(&dir).state == State::Missing);
-        assert!(install(&dir, false, &content, Some(&spec)).unwrap().state == State::Current);
+        assert!(inspect(&dir, NVIM_PLUGIN_FILES).state == State::Missing);
+        assert!(install(&dir, NVIM_PLUGIN_FILES, false, &content, Some(&spec)).unwrap().state == State::Current);
         assert_eq!(std::fs::read_to_string(&spec).unwrap(), content);
         // A local edit blocks reinstalling without --force.
         std::fs::write(dir.join("plugin/hedgesync.lua"), "-- mine").unwrap();
-        let i = inspect(&dir);
+        let i = inspect(&dir, NVIM_PLUGIN_FILES);
         assert!(i.state == State::Outdated && i.edited == ["plugin/hedgesync.lua"]);
-        assert!(install(&dir, false, &content, None).is_err());
+        assert!(install(&dir, NVIM_PLUGIN_FILES, false, &content, None).is_err());
         // Reinstalling keeps the recorded spec current.
-        let i = install(&dir, true, &content, None).unwrap();
+        let i = install(&dir, NVIM_PLUGIN_FILES, true, &content, None).unwrap();
         assert!(i.state == State::Current && i.lazy_spec.as_deref() == Some(spec.as_path()));
-        uninstall(&dir, false).unwrap();
+        uninstall(&dir, NVIM_PLUGIN_FILES, false).unwrap();
         assert!(!spec.exists());
         assert!(!tmp.join("pack/hedgesync").exists(), "empty package folders are removed");
         let _ = std::fs::remove_dir_all(&tmp);
