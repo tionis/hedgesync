@@ -1,0 +1,268 @@
+//! What every command shares: global options, sessions, connections and
+//! output.
+
+use std::io::{IsTerminal, Read, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::Args;
+use hedgesync_core::blocking::{Client, ClientConfig, LiveSession};
+use hedgesync_core::cookie_store::{self, CookieStore};
+use hedgesync_core::note_ref::{normalize_server_url, parse_note_url, NoteRef};
+use serde_json::{Map, Value};
+
+use crate::error::{CliError, Result};
+
+/// How long to wait for the server to acknowledge edits before giving up.
+pub const ACK_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Args)]
+#[command(next_help_heading = "Global options")]
+pub struct Global {
+    /// Machine-readable output: one JSON object on stdout, errors included
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// No progress messages
+    #[arg(short, long, global = true)]
+    pub quiet: bool,
+    /// Session cookie (default: a cookie saved with hedgesync login --save)
+    #[arg(short, long, global = true, env = "HEDGEDOC_COOKIE", hide_env_values = true)]
+    pub cookie: Option<String>,
+    /// Extra HTTP header, "Name: value" (repeatable; also HEDGEDOC_HEADERS,
+    /// as JSON or "Name: value; Name2: value")
+    #[arg(short = 'H', long = "header", global = true, value_name = "HEADER")]
+    pub headers: Vec<String>,
+    /// No colours (also NO_COLOR=1)
+    #[arg(long, global = true)]
+    pub no_color: bool,
+    /// Do not reconnect dropped realtime sessions
+    #[arg(long, global = true)]
+    pub no_reconnect: bool,
+}
+
+pub struct Context {
+    pub json: bool,
+    pub quiet: bool,
+    cookie: Option<String>,
+    headers: Vec<(String, String)>,
+    color: bool,
+    reconnect: bool,
+}
+
+impl Context {
+    pub fn new(g: &Global) -> Context {
+        let env_headers = std::env::var("HEDGEDOC_HEADERS").unwrap_or_default();
+        Context {
+            json: g.json,
+            quiet: g.quiet,
+            cookie: g.cookie.clone().filter(|c| !c.trim().is_empty()),
+            headers: parse_headers(&env_headers, &g.headers),
+            color: !g.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal(),
+            reconnect: !g.no_reconnect,
+        }
+    }
+
+    /// A styled string for stderr (ANSI SGR code), plain without colours.
+    pub fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// A progress message on stderr (not with --quiet or --json).
+    pub fn info(&self, message: &str) {
+        if !self.quiet && !self.json {
+            eprintln!("{message}");
+        }
+    }
+
+    /// A command's result: `data` as JSON under --json, else what `human` prints.
+    pub fn result(&self, data: Value, human: impl FnOnce()) {
+        if self.json {
+            let mut out = Map::new();
+            out.insert("success".into(), Value::Bool(true));
+            if let Value::Object(fields) = data {
+                out.extend(fields);
+            }
+            println!("{}", Value::Object(out));
+        } else {
+            human();
+        }
+    }
+
+    pub fn report_error(&self, e: &CliError) {
+        if self.json {
+            println!("{}", e.json());
+            return;
+        }
+        eprintln!("{} {}", self.paint("31;1", "Error:"), e.message);
+        if let Some(hint) = &e.hint {
+            eprintln!("{}", self.paint("2", hint));
+        }
+    }
+
+    /// The session cookie for a server: --cookie / HEDGEDOC_COOKIE, else
+    /// one saved with `hedgesync login --save`.
+    pub fn cookie_for(&self, server_url: &str) -> Result<Option<String>> {
+        if let Some(c) = &self.cookie {
+            return Ok(Some(c.clone()));
+        }
+        let Some(store) = store() else { return Ok(None) };
+        Ok(store.get(server_url)?.map(|s| s.cookie))
+    }
+
+    pub fn require_cookie(&self, server_url: &str) -> Result<String> {
+        self.cookie_for(server_url)?.ok_or_else(|| {
+            CliError::new("This command needs a session cookie")
+                .hint(format!("Run hedgesync login {server_url} --save, set HEDGEDOC_COOKIE, or pass --cookie."))
+        })
+    }
+
+    pub fn client(&self, server_url: &str, require_auth: bool) -> Result<Client> {
+        let mut config = ClientConfig::new(server_url);
+        config.cookie =
+            if require_auth { Some(self.require_cookie(server_url)?) } else { self.cookie_for(server_url)? };
+        config.headers = self.headers.clone();
+        if !self.reconnect {
+            config.reconnect = None;
+        }
+        Ok(Client::new(config)?)
+    }
+
+    /// Open a realtime session to a note.
+    pub fn open(&self, note: &NoteRef) -> Result<LiveSession> {
+        self.info(&self.paint("2", &format!("Connecting to {}...", note.url())));
+        let live = self.client(&note.server_url, false)?.open(&note.note_id)?;
+        Ok(live)
+    }
+
+    /// Open a session that will edit the note: fails early without permission.
+    pub fn open_for_edit(&self, note: &NoteRef) -> Result<LiveSession> {
+        let live = self.open(note)?;
+        if !live.can_edit() {
+            let permission = live.note_info().permission.clone();
+            let mut e = CliError::new(format!("No edit permission for this note (permission: {permission})"));
+            e.hint = read_only_reason(&permission, &note.server_url);
+            e.data = serde_json::json!({ "kind": "forbidden", "permission": permission });
+            return Err(e);
+        }
+        Ok(live)
+    }
+}
+
+/// The cookie store, if there is a place for it.
+pub fn store() -> Option<CookieStore> {
+    cookie_store::default_path().map(CookieStore::new)
+}
+
+pub fn note_arg(url: &str) -> Result<NoteRef> {
+    let hint = "Expected a note URL such as https://md.example.com/abc123";
+    let note = parse_note_url(url).map_err(|e| CliError::new(e.to_string()).hint(hint))?;
+    normalize_server_url(&note.server_url).map_err(|e| CliError::new(e.to_string()).hint(hint))?;
+    Ok(note)
+}
+
+pub fn server_arg(url: &str) -> Result<String> {
+    normalize_server_url(url)
+        .map_err(|e| CliError::new(e.to_string()).hint("Expected a server URL such as https://md.example.com"))
+}
+
+/// Why a session can't edit a note with this permission, and what to do.
+pub fn read_only_reason(permission: &str, server_url: &str) -> Option<String> {
+    match permission {
+        "editable" | "limited" => {
+            Some(format!("This note needs a login: run hedgesync login {server_url} --save (or pass --cookie)"))
+        }
+        "locked" | "private" | "protected" => {
+            Some(format!("Only the owner can edit this note (permission: {permission})"))
+        }
+        _ => None,
+    }
+}
+
+/// Text for a command: `--file`, else the arguments joined by spaces, else stdin.
+pub fn input(file: Option<&PathBuf>, args: &[String]) -> Result<String> {
+    if let Some(path) = file {
+        return read_file(path);
+    }
+    if !args.is_empty() {
+        return Ok(args.join(" "));
+    }
+    read_stdin("Pass the text as an argument, with --file, or on stdin")
+}
+
+pub fn read_file(path: &PathBuf) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|e| CliError::new(format!("Cannot read {}: {e}", path.display())))
+}
+
+/// All of stdin; refuses to wait on a terminal, where it would hang silently.
+pub fn read_stdin(hint: &str) -> Result<String> {
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(CliError::new("No input given (stdin is a terminal)").hint(hint));
+    }
+    let mut text = String::new();
+    stdin.read_to_string(&mut text).map_err(|e| CliError::new(format!("Cannot read stdin: {e}")))?;
+    Ok(text)
+}
+
+/// Write `content` to `path` if given (and say so), else print it as is.
+pub fn output(ctx: &Context, path: Option<&PathBuf>, content: &[u8]) -> Result<()> {
+    match path {
+        Some(path) => {
+            std::fs::write(path, content)
+                .map_err(|e| CliError::new(format!("Cannot write {}: {e}", path.display())))?;
+            ctx.info(&ctx.paint("32", &format!("✓ Written to {}", path.display())));
+        }
+        None => std::io::stdout().write_all(content)?,
+    }
+    Ok(())
+}
+
+/// Headers from HEDGEDOC_HEADERS (a JSON object, or "K: v; K2: v2") and -H
+/// arguments ("K: v" or "K=v"); arguments win.
+pub fn parse_headers(env: &str, args: &[String]) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut add = |key: &str, value: &str| {
+        let key = key.trim();
+        if key.is_empty() {
+            return;
+        }
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        headers.push((key.to_owned(), value.trim().to_owned()));
+    };
+    let mut pair = |p: &str| {
+        let sep = match (p.find(':'), p.find('=')) {
+            (Some(c), _) if c > 0 => c,
+            (_, Some(e)) if e > 0 => e,
+            _ => return,
+        };
+        add(&p[..sep], &p[sep + 1..]);
+    };
+    match serde_json::from_str::<Value>(env) {
+        Ok(Value::Object(map)) => {
+            for (k, v) in map {
+                let v = v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string());
+                pair(&format!("{k}:{v}"));
+            }
+        }
+        _ => env.split(';').for_each(&mut pair),
+    }
+    args.iter().for_each(|a| pair(a));
+    headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headers_from_env_and_arguments() {
+        let h = parse_headers("X-A: 1; X-B=2", &["x-a: 3".into(), "bad".into()]);
+        assert_eq!(h, [("X-B".to_owned(), "2".to_owned()), ("x-a".to_owned(), "3".to_owned())]);
+        let h = parse_headers(r#"{"X-Json": "a:b", "N": 5}"#, &[]);
+        assert_eq!(h, [("N".to_owned(), "5".to_owned()), ("X-Json".to_owned(), "a:b".to_owned())]);
+    }
+}

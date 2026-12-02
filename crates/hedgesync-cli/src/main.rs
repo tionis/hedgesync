@@ -1,0 +1,38 @@
+//! hedgesync: a command-line client for HedgeDoc 1.
+
+mod commands;
+mod context;
+mod error;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+
+use crate::context::{Context, Global};
+
+#[derive(Parser)]
+#[command(
+    name = "hedgesync",
+    version,
+    about = "HedgeDoc command-line client: live editing, notes over HTTP",
+    after_help = "Run hedgesync <command> --help for a command's options.",
+    max_term_width = 100
+)]
+struct Cli {
+    #[command(flatten)]
+    global: Global,
+    #[command(subcommand)]
+    command: commands::Command,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let ctx = Context::new(&cli.global);
+    match commands::run(&ctx, cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            ctx.report_error(&e);
+            ExitCode::FAILURE
+        }
+    }
+}

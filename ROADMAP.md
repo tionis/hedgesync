@@ -30,11 +30,19 @@ Free to redesign (no drop-in compatibility needed). Decisions:
   Replace it with a command run with the note on stdin and its output as
   the new text (or a JSON-lines protocol for long-running scripts).
 
-Order (each step ships a usable binary):
+Order (each step ships a usable binary). Every command group is in
+regular use, so all of them get ported before the TypeScript CLI goes:
 
 - [ ] Skeleton: crate, clap, config, errors, output; `login` (email/LDAP,
   browser cookies), `sessions`, `api`/`document`, `info`, `notes`,
   `revisions`, `settings` (public URLs).
+  - [x] Crate, global options (`--json`, `--cookie`, `-H`, ...), errors
+    with hints (JSON under `--json`), tests against the Rust stand-in.
+  - [x] `get`, `set`, `append`, `prepend`, `info`, `download`, `publish`, `me`.
+  - [ ] `insert`, `replace`, `line`, `users`, `authors`, `meta`,
+    `permission`, `delete`.
+  - [ ] `login`, `logout`, `sessions`; `list`, `search`, `create`, `upload`,
+    `revisions`, `export`, `history`, `pin`/`unpin`, `status`.
 - [ ] Live editing: `watch`, `edit` (editor and stdin), `exec` (redesigned),
   `mirror`, `share`, `clip`, `serve`.
 - [ ] Editors: `bridge` (the Neovim plugin's protocol), `editor` install.

@@ -1,0 +1,20 @@
+[package]
+name = "hedgesync-cli"
+version = "3.0.0-dev"
+description = "hedgesync's command-line client for HedgeDoc 1: live editing, notes over HTTP, editors and AI agents"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "hedgesync"
+path = "src/main.rs"
+
+[dependencies]
+hedgesync-core = { path = "../hedgesync-core" }
+clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+hedgesync-testserver = { path = "../hedgesync-testserver" }
