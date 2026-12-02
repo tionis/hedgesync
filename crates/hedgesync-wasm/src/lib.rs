@@ -18,39 +18,16 @@ fn ts(now: f64) -> Timestamp {
 }
 
 fn js_error(e: Error) -> JsError {
-    JsError::new(&json!({ "kind": kind_name(e.kind()), "message": e.message }).to_string())
+    JsError::new(&json!({ "kind": e.kind().name(), "message": e.message }).to_string())
 }
 
-fn kind_name(kind: ErrorKind) -> &'static str {
-    match kind {
-        ErrorKind::Unauthorized => "unauthorized",
-        ErrorKind::Forbidden => "forbidden",
-        ErrorKind::NotFound => "not_found",
-        ErrorKind::IncompatibleServer => "incompatible_server",
-        ErrorKind::RateLimited => "rate_limited",
-        ErrorKind::Unavailable => "unavailable",
-        ErrorKind::Protocol => "protocol",
-        ErrorKind::Transport => "transport",
-        ErrorKind::Timeout => "timeout",
-        ErrorKind::TooLarge => "too_large",
-        ErrorKind::Cancelled => "cancelled",
-    }
-}
-
+/// Kinds the host reports for its transport; unknown names count as transport errors.
 fn parse_kind(name: &str) -> ErrorKind {
-    match name {
-        "unauthorized" => ErrorKind::Unauthorized,
-        "forbidden" => ErrorKind::Forbidden,
-        "not_found" => ErrorKind::NotFound,
-        "incompatible_server" => ErrorKind::IncompatibleServer,
-        "timeout" => ErrorKind::Timeout,
-        "cancelled" => ErrorKind::Cancelled,
-        _ => ErrorKind::Transport,
-    }
+    ErrorKind::from_name(name).unwrap_or(ErrorKind::Transport)
 }
 
 fn error_json(e: &Error) -> Value {
-    json!({ "kind": kind_name(e.kind()), "message": e.message })
+    json!({ "kind": e.kind().name(), "message": e.message })
 }
 
 #[wasm_bindgen]

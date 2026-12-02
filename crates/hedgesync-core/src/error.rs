@@ -24,6 +24,45 @@ pub enum ErrorKind {
     Cancelled,
 }
 
+impl ErrorKind {
+    pub const ALL: [ErrorKind; 11] = [
+        ErrorKind::Unauthorized,
+        ErrorKind::Forbidden,
+        ErrorKind::NotFound,
+        ErrorKind::IncompatibleServer,
+        ErrorKind::RateLimited,
+        ErrorKind::Unavailable,
+        ErrorKind::Protocol,
+        ErrorKind::Transport,
+        ErrorKind::Timeout,
+        ErrorKind::TooLarge,
+        ErrorKind::Cancelled,
+    ];
+
+    /// The kind as a snake_case name (`not_found`), for JSON and other
+    /// languages.
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorKind::Unauthorized => "unauthorized",
+            ErrorKind::Forbidden => "forbidden",
+            ErrorKind::NotFound => "not_found",
+            ErrorKind::IncompatibleServer => "incompatible_server",
+            ErrorKind::RateLimited => "rate_limited",
+            ErrorKind::Unavailable => "unavailable",
+            ErrorKind::Protocol => "protocol",
+            ErrorKind::Transport => "transport",
+            ErrorKind::Timeout => "timeout",
+            ErrorKind::TooLarge => "too_large",
+            ErrorKind::Cancelled => "cancelled",
+        }
+    }
+
+    /// The kind with this [`name`](ErrorKind::name).
+    pub fn from_name(name: &str) -> Option<ErrorKind> {
+        ErrorKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct Error {
@@ -48,3 +87,16 @@ impl From<crate::operation::OtError> for Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kind_names_roundtrip() {
+        for kind in ErrorKind::ALL {
+            assert_eq!(ErrorKind::from_name(kind.name()), Some(kind));
+        }
+        assert_eq!(ErrorKind::from_name("nope"), None);
+    }
+}
