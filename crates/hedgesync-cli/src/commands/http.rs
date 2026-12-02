@@ -607,8 +607,9 @@ impl Search {
     }
 }
 
-/// Notes downloaded at once.
-const PARALLEL: usize = 16;
+/// Notes checked at once. Over HTTP/2 they share one connection; the
+/// server's own speed is the limit beyond this.
+const PARALLEL: usize = 32;
 
 /// Show or clear the local copy of your notes that search uses
 #[derive(Args)]

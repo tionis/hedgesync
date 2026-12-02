@@ -38,7 +38,7 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 /// cut, with an outline.
 pub const MAX_TEXT: usize = 40_000;
 /// Notes downloaded at once by search_notes.
-const SEARCH_PARALLEL: usize = 16;
+const SEARCH_PARALLEL: usize = 32;
 /// Changes to an open note are reported this long after typing pauses.
 const UPDATE_DEBOUNCE: Duration = Duration::from_millis(500);
 
