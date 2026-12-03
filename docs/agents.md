@@ -311,6 +311,11 @@ minutes is marked as such.
   on the approved list, Team and Enterprise organizations must enable
   channels, and `claude -p` ignores them. Events only arrive while the
   session runs.
+- A placeholder that never fills in means the session did not get the
+  request: Claude Code was started without the channel flag, or the
+  session ended. The server cannot tell (Claude Code does not acknowledge
+  events); after 30 minutes the placeholder says so, and deleting it asks
+  again.
 - Pass `--allow`: anyone who can edit the note can otherwise put text into
   your session. A request is text from the note, not from you.
 - Stdio only. The server speaks the 2025 protocol revisions in this mode,
