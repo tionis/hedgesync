@@ -21,6 +21,12 @@
 - HTTP/2 where the server offers it: `search` and `search_notes` check 32
   notes at once over one connection (a search of 160 notes went from 1.3 s
   to about 0.6 s).
+- Library: `markdown`, HedgeDoc 1's own Markdown conventions for programs
+  that translate notes to and from another dialect: the ids HedgeDoc gives
+  headings (all three `linkifyHeaderStyle`s, duplicates included, tested
+  against HedgeDoc 1.10.4's renderer), its image size syntax (`=200x100`)
+  and Obsidian's (`|200x100`), recognizing upload URLs, and `Conventions`
+  (header style and upload policy) from the server's `/config`.
 - Library: `download_if_changed` (in `Api`, the blocking and the tokio
   client), a conditional download by ETag.
 

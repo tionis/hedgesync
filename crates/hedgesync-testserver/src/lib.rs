@@ -670,7 +670,7 @@ fn route(req: &Request, shared: &Shared) -> Answer {
         ("GET", ["config"]) => {
             let token = session_id(req.headers.get("cookie").map(String::as_str)).map(user_token).unwrap_or_default();
             let script = format!(
-                "window.domain = 'localhost'\nwindow.urlpath = ''\nwindow.version = '1.10.8'\nwindow.userToken = '{token}'\n"
+                "window.domain = 'localhost'\nwindow.urlpath = ''\nwindow.version = '1.10.8'\nwindow.enableUploads = 'registered'\nwindow.allowedUploadMimeTypes = [\"image/jpeg\",\"image/png\",\"image/jpg\",\"image/gif\",\"image/svg+xml\",\"image/bmp\",\"image/tiff\"]\nwindow.linkifyHeaderStyle = 'keep-case'\nwindow.userToken = '{token}'\n"
             );
             (200, vec![("content-type", "application/javascript".into())], script.into_bytes())
         }
