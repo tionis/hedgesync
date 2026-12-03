@@ -8,7 +8,7 @@ speaks the current revision (2026-07-28) and the 2025 ones.
 | Group | Tool | What it does |
 |---|---|---|
 | read | `list_notes` | Notes in the user's history (title, URL, tags) |
-| read | `search_notes` | Lines matching a pattern, across those notes |
+| read | `search_notes` | Best notes for a `query` (ranked by words, with snippets), or lines matching a `pattern` |
 | read | `read_note` | Live text with line numbers; `section` or `lines` for part of a long note |
 | read | `wait_for_change` | Waits until people change the note (optionally until some text appears), returns a diff and who did it |
 | edit | `edit_note` | Replace exact text (unique, or `replace_all`) |

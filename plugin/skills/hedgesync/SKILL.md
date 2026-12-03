@@ -43,6 +43,7 @@ hedgesync get <url>                 # the note's current text (live, including u
 hedgesync info <url>                # title, permission, who is in it now
 hedgesync list <server-url>         # notes in the user's history (-s <text> to filter, --json)
 hedgesync search <server-url> <pattern> [-i]   # lines matching, across the user's notes
+hedgesync search <server-url> -R 'words'      # best notes about a topic, with snippets
 ```
 
 ## Editing (live)
