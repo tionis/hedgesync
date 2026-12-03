@@ -1,6 +1,6 @@
 [package]
 name = "hedgesync-cli"
-version = "3.1.0"
+version = "3.2.0"
 description = "hedgesync's command-line client for HedgeDoc 1: live editing, notes over HTTP, editors and AI agents"
 edition.workspace = true
 rust-version.workspace = true
