@@ -396,6 +396,19 @@ hedgesync assistant https://md.example.com/abc --agent claude --no-tools --model
   --questions --settle 5 --instructions rules.md --context plan.md --allow Alice
 ```
 
+Replies are written under the login it runs with, so HedgeDoc's authorship
+colours show them as yours; only the `> **name:**` label tells them apart.
+HedgeDoc 1 takes authorship from the connection's account and clients
+cannot set it, so for a separate identity sign in a second account into its
+own cookie store and run the assistant with it (the note must let signed-in
+users edit: `editable`, `limited` or `freely`):
+
+```sh
+export HEDGESYNC_COOKIE_FILE=~/.config/hedgesync/bot-cookies.json
+hedgesync login https://md.example.com -u bot@example.com --save
+hedgesync assistant https://md.example.com/abc --agent claude --name claude
+```
+
 It runs until stopped and reconnects on its own. To keep it running after
 the terminal closes: `systemd-run --user --unit hedgesync-assistant
 hedgesync assistant <url> ...` (log: `journalctl --user -u
