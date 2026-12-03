@@ -78,9 +78,26 @@ impl Replies {
         id
     }
 
-    /// Answers a request: its placeholder in the note becomes `text`.
-    pub fn reply(&self, id: &str, text: &str) -> Result<String, String> {
-        let Some(p) = self.pending.lock().unwrap().remove(id) else {
+    /// Answers a request: its placeholder in the note becomes `text`. Not
+    /// `last`: interim text (progress), the request stays open.
+    pub fn reply(&self, id: &str, text: &str, last: bool) -> Result<String, String> {
+        if !last {
+            let pending = self.pending.lock().unwrap();
+            if let Some(p) = pending.get(id) {
+                return match p.chunks.send(text.to_owned()) {
+                    Ok(()) => Ok(format!(
+                        "Shown in {} as interim text; call reply again with the answer (final defaults to true).",
+                        p.note
+                    )),
+                    Err(_) => Err(format!(
+                        "The request in {} is no longer waiting (its placeholder was deleted, or the note closed).",
+                        p.note
+                    )),
+                };
+            }
+        }
+        let p = self.pending.lock().unwrap().remove(id);
+        let Some(p) = p else {
             let mut waiting: Vec<String> = self.pending.lock().unwrap().keys().cloned().collect();
             waiting.sort();
             return Err(if waiting.is_empty() {
@@ -214,11 +231,13 @@ mod tests {
         let (chunks, mut got) = mpsc::unbounded_channel();
         let (done, outcome) = oneshot::channel();
         let id = replies.add("u", Ask { request: "q".into(), user: None, chunks, done });
-        assert!(replies.reply("r9", "x").unwrap_err().contains("Waiting: r1."));
-        assert_eq!(replies.reply(&id, "answer").unwrap(), "Replied in u below \"q\".");
+        assert!(replies.reply("r9", "x", true).unwrap_err().contains("Waiting: r1."));
+        assert!(replies.reply(&id, "working on it", false).unwrap().contains("interim"));
+        assert_eq!(replies.reply(&id, "answer", true).unwrap(), "Replied in u below \"q\".");
+        assert_eq!(got.try_recv().unwrap(), "working on it");
         assert_eq!(got.try_recv().unwrap(), "answer");
         assert!(got.try_recv().is_err());
         assert_eq!(outcome.blocking_recv().unwrap(), Ok(()));
-        assert!(replies.reply(&id, "again").unwrap_err().contains("none are waiting"));
+        assert!(replies.reply(&id, "again", true).unwrap_err().contains("none are waiting"));
     }
 }

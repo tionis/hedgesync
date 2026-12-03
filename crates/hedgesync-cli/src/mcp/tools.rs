@@ -1092,7 +1092,8 @@ impl Tools {
         let Some(channel) = &self.channel else { return err("Unknown tool: reply") };
         let id = required(a, "request_id", false)?;
         let text = required(a, "text", false)?;
-        let done = channel.replies.reply(id, text).map_err(ToolError)?;
+        let last = a.get("final").and_then(Value::as_bool).unwrap_or(true);
+        let done = channel.replies.reply(id, text, last).map_err(ToolError)?;
         Ok(ToolResult { text: done, structured: None })
     }
 
@@ -1346,11 +1347,12 @@ pub fn definitions() -> Vec<ToolDef> {
             name: "reply",
             title: "Reply to a request in a note",
             group: Group::Edit,
-            description: "Answer a request someone wrote in a note, which reached you as a <channel source=\"hedgesync\"> event: your text replaces the placeholder quote right below the request. Do the work first (e.g. edit_note when they asked for a change), then reply once, briefly, in Markdown, in the language of the request.",
+            description: "Answer a request someone wrote in a note, which reached you as a <channel source=\"hedgesync\"> event: your text replaces the placeholder quote right below the request. Do the work first (e.g. edit_note when they asked for a change), then reply once, briefly, in Markdown, in the language of the request. For work that takes a while, reply with final: false first to show interim text (e.g. what you are doing, or partial results) in the placeholder; the final reply replaces it.",
             input_schema: schema(
                 json!({
                     "request_id": s("The request_id of the channel event, e.g. \"r3\""),
                     "text": s("Your answer, in Markdown (do not repeat the request)"),
+                    "final": b("false: interim text that a later reply replaces (default true)"),
                 }),
                 &["request_id", "text"],
             ),

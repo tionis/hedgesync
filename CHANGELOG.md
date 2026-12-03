@@ -18,7 +18,8 @@
   written in the note (`@claude ...`, or `--questions`) are claimed with a
   placeholder and pushed into the running session as they are written, no
   polling; the agent answers with the new `reply` tool, which fills in the
-  placeholder. `--allow`, `--name`, `--match` and `--settle` work as in
+  placeholder (`final: false` shows interim text there first, e.g. what
+  the agent is doing). `--allow`, `--name`, `--match` and `--settle` work as in
   `assistant`. In this mode the server speaks the 2025 protocol revisions,
   since Claude Code does not register channels on 2026-07-28.
 - The Claude Code plugin declares the MCP server as a channel, with options

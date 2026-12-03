@@ -300,7 +300,10 @@ name; `--questions` for every paragraph ending in `?`) and pauses typing for
 it and pushes it to the session as
 `<channel source="hedgesync" note="…" request_id="r1" from="Alice">`. The
 agent works with its usual tools and memory, then calls `reply` with the
-`request_id`: the answer replaces the placeholder (`> **claude:** …`). Like
+`request_id`: the answer replaces the placeholder (`> **claude:** …`).
+The answer appears at once, not streamed, since the agent sends it whole;
+for longer work it can first reply with `final: false` to show interim
+text (what it is doing, partial results), which the final reply replaces. Like
 `hedgesync assistant`, the note is the state: a request with a reply quote
 below it is done, and deleting the reply asks again. While one request
 waits for its reply, later ones wait unclaimed; a reply not given within 30

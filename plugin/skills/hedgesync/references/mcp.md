@@ -30,7 +30,9 @@ paragraph mentioning `@claude`; `--questions` for any paragraph ending in
 `<channel source="hedgesync" note="..." request_id="r1" from="Alice">`
 events, already claimed in the note with a placeholder reply. Do what the
 request asks, then call `reply` with its `request_id`; the answer replaces
-the placeholder. Set it up only when the user asks for it:
+the placeholder. For longer work, first reply with `final: false` and a
+short status ("Looking through the notes…"); the final reply replaces it.
+Set it up only when the user asks for it:
 
 ```sh
 claude mcp add hedgesync -- hedgesync mcp --channel https://md.example.com/abc --allow Alice

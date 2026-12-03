@@ -220,8 +220,9 @@ pub enum Responder {
     External { asks: mpsc::UnboundedSender<Ask>, timeout: Duration },
 }
 
-/// A request handed to an external responder. Send the answer into
-/// `chunks`, then the outcome into `done`.
+/// A request handed to an external responder. Send the reply into
+/// `chunks` (each chunk replaces the last: interim text, then the answer),
+/// then the outcome into `done`.
 pub struct Ask {
     pub request: String,
     pub user: Option<String>,
@@ -280,6 +281,9 @@ struct Answering {
     user: Option<String>,
     text: String,
     last_write: Instant,
+    /// Each chunk replaces the text (an external responder's interim
+    /// replies) instead of extending it (an agent's stream).
+    replace: bool,
     chunks: mpsc::UnboundedReceiver<String>,
     task: tokio::task::JoinHandle<Result<(), String>>,
     cancel: CancellationToken,
@@ -463,6 +467,7 @@ impl Assistant {
             user,
             text: String::new(),
             last_write: Instant::now(),
+            replace: matches!(self.options.responder, Responder::External { .. }),
             chunks,
             task,
             cancel,
@@ -516,8 +521,12 @@ impl Assistant {
                     let a = answering.as_mut().unwrap();
                     match chunk {
                         Some(c) => {
-                            a.text.push_str(&c);
-                            if a.last_write.elapsed() >= self.options.update {
+                            if a.replace {
+                                a.text = c;
+                            } else {
+                                a.text.push_str(&c);
+                            }
+                            if a.replace || a.last_write.elapsed() >= self.options.update {
                                 a.last_write = Instant::now();
                                 let (marker, text) = (a.marker.clone(), a.text.clone());
                                 if !self.write(live, &marker, &text, false) {

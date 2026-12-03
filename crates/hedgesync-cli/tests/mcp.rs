@@ -227,6 +227,15 @@ fn channel_pushes_requests_and_replies_fill_them_in() {
 
     let (text, _, error) = mcp.call("reply", json!({ "request_id": "r7", "text": "x" }));
     assert!(error && text.contains("Waiting: r1."), "{text}");
+    let (text, _, error) = mcp.call("reply", json!({ "request_id": "r1", "text": "_Looking it up…_", "final": false }));
+    assert!(!error, "{text}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !server.text("meet").unwrap().contains("> **claude:** <!-- hedgesync:")
+        || !server.text("meet").unwrap().contains("_Looking it up…_")
+    {
+        assert!(Instant::now() < deadline, "interim reply not shown: {:?}", server.text("meet"));
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let (text, _, error) = mcp.call("reply", json!({ "request_id": "r1", "text": "The report, by Friday." }));
     assert!(!error, "{text}");
     let deadline = Instant::now() + Duration::from_secs(10);
