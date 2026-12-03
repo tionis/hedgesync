@@ -445,6 +445,7 @@ fn the_placeholder_says_when_nobody_reads_and_status_shows_it() {
     );
     let st = status(&dir);
     assert!(st.contains("listener: running on this machine (process "), "{st}");
+    assert!(st.contains("connected: \"Guest "), "{st}");
     assert!(st.contains(&format!("  {id}     0 min  working  \"@claude what now?\"")), "{st}");
 
     // Ended (as Claude Code ends a monitor): the placeholder says so.

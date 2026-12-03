@@ -309,6 +309,36 @@ impl Requests {
     }
 }
 
+/// Who is connected, one entry per name: how many connections (tabs,
+/// devices, hedgesync's own) and where their cursors are.
+fn connected(others: &[(String, Option<u32>)]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for (n, _) in others {
+        if !names.contains(&n.as_str()) {
+            names.push(n);
+        }
+    }
+    if names.is_empty() {
+        return "nobody else".into();
+    }
+    let parts: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let conns: Vec<_> = others.iter().filter(|(n, _)| n == name).collect();
+            let mut lines: Vec<u32> = conns.iter().filter_map(|(_, l)| *l).collect();
+            lines.sort_unstable();
+            let count = if conns.len() > 1 { format!(" ×{}", conns.len()) } else { String::new() };
+            let where_ = match lines.as_slice() {
+                [] => "no cursor".to_owned(),
+                [l] => format!("cursor at line {l}"),
+                ls => format!("cursors at lines {}", ls.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")),
+            };
+            format!("{}{count} ({where_})", crate::event_line::quote(name))
+        })
+        .collect();
+    parts.join(", ")
+}
+
 /// `requests --status`: the open requests and whether a listener runs.
 fn status(ctx: &Context, note: &hedgesync_core::note_ref::NoteRef, name: &str, timeout: u64) -> Result<()> {
     let url = note.url();
@@ -323,10 +353,10 @@ fn status(ctx: &Context, note: &hedgesync_core::note_ref::NoteRef, name: &str, t
         let until = tokio::time::Instant::now() + Duration::from_millis(1500);
         while let Ok(Ok(_)) = tokio::time::timeout_at(until, live.next_event()).await {}
         let own = live.own_user().map(|u| u.id.clone());
-        let others: Vec<String> = live
+        let others: Vec<(String, Option<u32>)> = live
             .users()
             .filter(|u| Some(&u.id) != own.as_ref())
-            .map(|u| u.name.clone().unwrap_or_else(|| "?".into()))
+            .map(|u| (u.name.clone().unwrap_or_else(|| "?".into()), u.cursor.map(|c| c.line + 1)))
             .collect();
         let doc = live.text().to_owned();
         live.stop();
@@ -352,7 +382,9 @@ fn status(ctx: &Context, note: &hedgesync_core::note_ref::NoteRef, name: &str, t
     if ctx.json {
         let v = json!({
             "note": url, "name": name, "listener": listener.is_some(),
-            "pid": listener.clone().filter(|p| !p.is_empty()), "connected": others, "open": rows,
+            "pid": listener.clone().filter(|p| !p.is_empty()),
+            "connected": others.iter().map(|(n, l)| json!({ "name": n, "line": l })).collect::<Vec<_>>(),
+            "open": rows,
         });
         println!("{}", crate::event_line::json(&v));
         return Ok(());
@@ -362,8 +394,7 @@ fn status(ctx: &Context, note: &hedgesync_core::note_ref::NoteRef, name: &str, t
         Some(_) => println!("listener: running on this machine"),
         None => println!("listener: none on this machine (requests are not being read from here)"),
     }
-    let names = if others.is_empty() { "nobody else".to_owned() } else { others.join(", ") };
-    println!("connected: {names}");
+    println!("connected: {}", connected(&others));
     if rows.is_empty() {
         println!("open requests: none");
     } else {
@@ -430,5 +461,20 @@ impl Reply {
             ctx.info(&format!("{} {what} to {} in {}", ctx.paint("32", "✓"), self.id, note.url()));
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn connected_groups_by_name() {
+        let others = [
+            ("Eric".to_owned(), Some(19)),
+            ("Eric".to_owned(), None),
+            ("Eric".to_owned(), Some(3)),
+            ("Ann".to_owned(), None),
+        ];
+        assert_eq!(super::connected(&others), r#""Eric" ×3 (cursors at lines 3, 19), "Ann" (no cursor)"#);
+        assert_eq!(super::connected(&[]), "nobody else");
     }
 }
