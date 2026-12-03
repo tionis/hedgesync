@@ -76,8 +76,27 @@ To act on requests people write into a note (e.g. lines mentioning
 `@agent`), prefer the MCP tool `wait_for_change` with `until: "@agent"`: it
 returns what changed and who changed it, then you act and wait again. Without
 MCP, `hedgesync watch <url> --events --json` streams changes, but it never exits on
-its own; run it in the background or with a timeout. For a ready-made bot that
-answers mentions with an LLM, see `hedgesync help assistant`.
+its own; run it in the background or with a timeout.
+
+If requests arrive as `<channel source="hedgesync" ... request_id="r1">`
+events, the server runs with `--channel`: do what the request asks, then
+answer with the `reply` tool and its `request_id` (see
+[references/mcp.md](references/mcp.md)).
+
+For an unattended bot that answers in a note with a fresh agent per request,
+use `hedgesync assistant` (`hedgesync help assistant`), e.g.:
+
+```sh
+hedgesync assistant <url> --agent claude --no-tools --model sonnet \
+  --questions --settle 5 --instructions rules.md --context plan.md --allow <name>
+```
+
+`--questions` also answers paragraphs ending in `?`; `--instructions` and
+`--context` give it project rules and files (re-read per request), so no
+wrapper script is needed. It runs until stopped: start it with
+`systemd-run --user --unit hedgesync-assistant hedgesync assistant ...` to
+outlive your session. Ask the user before starting one: everyone who can
+edit the note can use it.
 
 When you answer in a note, write below the request and mark it handled (e.g.
 replace `@agent` with `✓`), so it is not picked up twice.

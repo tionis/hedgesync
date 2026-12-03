@@ -23,6 +23,7 @@ and `--json` gives machine-readable output for most.
 | Pandoc transform, heading levels | `hedgesync transform <url> --promote`, `--to <format>` |
 | Expand text macros as people type | `hedgesync macro <url> --built-in --watch` |
 | Answer @mentions with an LLM | `hedgesync assistant <url> --agent claude` |
+| ... and questions, with project files | `hedgesync assistant <url> --agent claude --questions --instructions rules.md --context plan.md` |
 | Append to notes from webhooks | `hedgesync serve --note name=<url>` |
 | Delete a note (owner only, irreversible) | `hedgesync delete <url>` |
 
