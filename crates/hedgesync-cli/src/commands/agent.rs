@@ -29,6 +29,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
   hedgesync agent path       [--for ...] [--project]
   hedgesync agent uninstall  [--for ...] [--project] [--dir <path>] [--force]
   hedgesync agent config <claude|codex|cursor|gemini|vscode|json> [--server <url>] [--read-only] [--note <url>...]
+                             [--channel <url> [--allow <user>] [--questions]]
 
 THE SKILL:
   An Agent Skill (SKILL.md) that teaches agents to read and edit HedgeDoc
@@ -52,8 +53,10 @@ THE SKILL:
 
 MCP CONFIG:
   config prints how to register \"hedgesync mcp\" with a client: a command to
-  run (claude) or the snippet for its config file. --server, --read-only and
-  --note are passed on to hedgesync mcp.
+  run (claude) or the snippet for its config file. --server, --read-only,
+  --note, --channel, --allow and --questions are passed on to hedgesync mcp.
+  With --channel (Claude Code), requests written in that note are pushed
+  into the session; it also prints how to start Claude Code for that.
 
 EXAMPLES:
   hedgesync agent install
@@ -87,6 +90,16 @@ pub struct Agent {
     /// config: only this note (repeatable)
     #[arg(long, value_name = "URL")]
     note: Vec<String>,
+    /// config: push requests written in this note into the session (a
+    /// Claude Code channel; repeatable)
+    #[arg(long, value_name = "URL")]
+    channel: Vec<String>,
+    /// config: with --channel, only requests by this user (repeatable)
+    #[arg(long, value_name = "USER", requires = "channel")]
+    allow: Vec<String>,
+    /// config: with --channel, also answer paragraphs ending in a question mark
+    #[arg(long, requires = "channel")]
+    questions: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -314,12 +327,31 @@ impl Agent {
         for n in &self.note {
             args.extend(["--note".to_owned(), n.clone()]);
         }
+        for n in &self.channel {
+            args.extend(["--channel".to_owned(), n.clone()]);
+        }
+        for a in &self.allow {
+            args.extend(["--allow".to_owned(), a.clone()]);
+        }
+        if self.questions {
+            args.push("--questions".into());
+        }
         let (file, text) = mcp_config(client, &args)?;
-        ctx.result(json!({ "client": client, "file": file, "config": text }), || {
+        // Channels are a Claude Code feature, opted into per session.
+        let start =
+            (!self.channel.is_empty()).then_some("claude --dangerously-load-development-channels server:hedgesync");
+        if !self.channel.is_empty() && client != "claude" {
+            ctx.warn("Only Claude Code takes channel events; other clients can use wait_for_change.");
+        }
+        ctx.result(json!({ "client": client, "file": file, "config": text, "start": start }), || {
             if let Some(f) = file {
                 ctx.info(&ctx.paint("2", &format!("# Add to {f}:")));
             }
             println!("{text}");
+            if let (Some(start), "claude") = (start, client.as_str()) {
+                ctx.info(&ctx.paint("2", "# Then start Claude Code with the channel on (each session):"));
+                println!("{start}");
+            }
         });
         Ok(())
     }
@@ -361,5 +393,10 @@ mod tests {
         assert_eq!(file, Some("~/.codex/config.toml"));
         assert!(codex.contains("args = [\"mcp\",\"--server\""), "{codex}");
         assert!(mcp_config("emacs", &args).is_err());
+        let channel = vec!["--channel".to_owned(), "https://md.example.com/a".to_owned(), "--questions".to_owned()];
+        assert_eq!(
+            mcp_config("claude", &channel).unwrap().1,
+            "claude mcp add hedgesync -- hedgesync mcp --channel https://md.example.com/a --questions"
+        );
     }
 }

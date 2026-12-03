@@ -37,6 +37,10 @@ claude mcp add hedgesync -- hedgesync mcp --channel https://md.example.com/abc -
 claude --dangerously-load-development-channels server:hedgesync   # channels are a research preview
 ```
 
+With the plugin, the note and the allowed user are plugin options, and the
+session starts with `--dangerously-load-development-channels
+plugin:hedgesync@hedgesync`. `hedgesync agent config claude --channel <url>
+--allow <name>` prints the setup for a plain registration.
 `--allow` keeps others who can edit the note out of the session. Without a
 channel (other clients, `claude -p`), use `wait_for_change` in a loop.
 

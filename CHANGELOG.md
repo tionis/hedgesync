@@ -21,6 +21,11 @@
   placeholder. `--allow`, `--name`, `--match` and `--settle` work as in
   `assistant`. In this mode the server speaks the 2025 protocol revisions,
   since Claude Code does not register channels on 2026-07-28.
+- The Claude Code plugin declares the MCP server as a channel, with options
+  for the note, who may ask and whether questions count; `hedgesync agent
+  config claude --channel <url> [--allow <user>] [--questions]` prints the
+  setup without the plugin. Empty `mcp` options (unset plugin options) are
+  ignored.
 - An unknown command says which version is installed and suggests
   `hedgesync self-update`; the skill tells agents to check the version.
 

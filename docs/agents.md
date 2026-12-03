@@ -286,6 +286,14 @@ claude mcp add hedgesync -- hedgesync mcp --server https://md.example.com \
 claude --dangerously-load-development-channels server:hedgesync
 ```
 
+`hedgesync agent config claude --channel <url> --allow <name>` prints both
+commands. With the Claude Code plugin, set the plugin's channel options
+(the note, your HedgeDoc name, and whether questions count) when you enable
+it or with `/plugin`, and start Claude Code with
+`claude --dangerously-load-development-channels plugin:hedgesync@hedgesync`.
+The flag is needed for every session: Claude Code has no setting that turns
+a channel on for good.
+
 When someone writes a paragraph mentioning `@claude` (`--name` for another
 name; `--questions` for every paragraph ending in `?`) and pauses typing for
 2 s (`--settle`), hedgesync claims it with a placeholder quote right below

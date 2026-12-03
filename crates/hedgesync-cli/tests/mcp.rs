@@ -247,6 +247,53 @@ fn channel_options_are_checked() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--channel needs the edit tools"));
     let out = Command::new(env!("CARGO_BIN_EXE_hedgesync")).args(["mcp", "--allow", "alice"]).output().unwrap();
     assert!(!out.status.success());
+    // Unset plugin options arrive empty: no channel.
+    let mut mcp = Mcp::start(&["--channel", "", "--allow", "", "--name", ""], None);
+    assert!(mcp.init["capabilities"]["experimental"].is_null(), "{}", mcp.init);
+    let tools = mcp.request("tools/list", json!({}));
+    assert!(!tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "reply"));
+}
+
+/// The Claude Code plugin's server arguments, with its options filled in.
+fn plugin_args(values: &[(&str, &str)]) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/.claude-plugin/plugin.json");
+    let plugin: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut options = plugin["userConfig"].as_object().unwrap().clone();
+    for c in plugin["channels"].as_array().unwrap() {
+        assert!(plugin["mcpServers"][c["server"].as_str().unwrap()].is_object(), "channel names a server");
+        options.extend(c["userConfig"].as_object().unwrap().clone());
+    }
+    let args = plugin["mcpServers"]["hedgesync"]["args"].as_array().unwrap();
+    assert_eq!(args[0], "mcp");
+    args[1..]
+        .iter()
+        .map(|a| {
+            let mut a = a.as_str().unwrap().to_owned();
+            for (key, option) in &options {
+                let value = values.iter().find(|(k, _)| k == key).map(|(_, v)| v.to_string());
+                let value = value.unwrap_or_else(|| option["default"].as_str().unwrap().to_owned());
+                a = a.replace(&format!("${{user_config.{key}}}"), &value);
+            }
+            assert!(!a.contains("${"), "unknown option in {a}");
+            a
+        })
+        .collect()
+}
+
+#[test]
+fn plugin_arguments_start_the_server() {
+    let args = plugin_args(&[]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mcp = Mcp::start(&args, None);
+    assert!(mcp.init["capabilities"]["experimental"].is_null());
+
+    let server = TestServer::start();
+    server.add_note("p", "x");
+    let url = format!("{}/p", server.url());
+    let args = plugin_args(&[("channel_note", &url), ("channel_allow", "Alice"), ("channel_questions", "yes")]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mcp = Mcp::start(&args, None);
+    assert_eq!(mcp.init["capabilities"]["experimental"], json!({ "claude/channel": {} }));
 }
 
 #[test]

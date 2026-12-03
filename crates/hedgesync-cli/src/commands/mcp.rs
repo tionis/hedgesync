@@ -59,6 +59,8 @@ channel enabled (a research preview):
 
   claude mcp add hedgesync -- hedgesync mcp --channel <url> --allow <your name>
   claude --dangerously-load-development-channels server:hedgesync
+  # or, with the Claude Code plugin (its options name the note):
+  claude --dangerously-load-development-channels plugin:hedgesync@hedgesync
 
 Everyone who gets in works as this machine's HedgeDoc login. Logins are the
 CLI's (hedgesync login <server> --save, or HEDGEDOC_COOKIE).
@@ -115,8 +117,10 @@ pub struct Mcp {
     #[arg(long, value_name = "USER", requires = "channel")]
     allow: Vec<String>,
     /// With --channel: also paragraphs ending in a question mark are requests
-    #[arg(long, requires = "channel", conflicts_with = "match")]
-    questions: bool,
+    /// (--questions=no turns it off again)
+    #[arg(long, value_name = "yes|no", num_args = 0..=1, require_equals = true, default_missing_value = "yes",
+          requires = "channel", conflicts_with = "match")]
+    questions: Option<String>,
     /// With --channel: also paragraphs matching this regular expression are
     /// requests
     #[arg(long, value_name = "REGEX", requires = "channel")]
@@ -193,7 +197,12 @@ impl Mcp {
     }
 
     fn channel_options(&self) -> Result<ChannelOptions> {
-        let pattern = if self.questions { Some(QUESTIONS.to_owned()) } else { self.r#match.clone() };
+        let questions = match self.questions.as_deref().map(str::trim) {
+            None | Some("" | "no" | "false") => false,
+            Some("yes" | "true") => true,
+            Some(other) => return Err(CliError::new(format!("--questions takes yes or no, not \"{other}\""))),
+        };
+        let pattern = if questions { Some(QUESTIONS.to_owned()) } else { self.r#match.clone() };
         let pattern = pattern
             .map(|p| regex::Regex::new(&p).map_err(|e| CliError::new(format!("Invalid --match: {e}"))))
             .transpose()?;
@@ -207,7 +216,12 @@ impl Mcp {
         })
     }
 
-    pub fn run(self, ctx: &Context) -> Result<()> {
+    pub fn run(mut self, ctx: &Context) -> Result<()> {
+        // Empty values mean unset (unset plugin options arrive as "").
+        self.channel.retain(|s| !s.trim().is_empty());
+        self.allow.retain(|s| !s.trim().is_empty());
+        self.name = self.name.filter(|s| !s.trim().is_empty());
+        self.r#match = self.r#match.filter(|s| !s.is_empty());
         let options = self.tool_options()?;
         if self.http.is_some() && !self.channel.is_empty() {
             return Err(CliError::new("--channel works on stdio only").hint(

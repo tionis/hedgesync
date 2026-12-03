@@ -530,7 +530,7 @@ they change. Logins are the CLI's.
 In Claude Code, `--channel <note>` pushes requests written in a note into
 the running session instead: someone writes `@claude ...`, the agent gets
 it as a [channel](https://code.claude.com/docs/en/channels) event, and its
-`reply` appears below the request (see
+`reply` appears below the request; the plugin has options for it (see
 [docs/agents.md](docs/agents.md#requests-pushed-to-claude-code-channel)).
 
 Limit what an agent can do:

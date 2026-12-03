@@ -2,12 +2,22 @@
   "name": "hedgesync",
   "displayName": "HedgeDoc (hedgesync)",
   "version": "3.1.0",
-  "description": "Read and edit HedgeDoc notes live, alongside the people typing in them: a skill for the hedgesync CLI and its MCP server.",
-  "author": { "name": "tionis", "url": "https://github.com/tionis" },
+  "description": "Read and edit HedgeDoc notes live, alongside the people typing in them: a skill for the hedgesync CLI and its MCP server, which can also push requests written in a note into your session (a channel).",
+  "author": {
+    "name": "tionis",
+    "url": "https://github.com/tionis"
+  },
   "homepage": "https://github.com/tionis/hedgesync",
   "repository": "https://github.com/tionis/hedgesync",
   "license": "MIT OR Apache-2.0",
-  "keywords": ["hedgedoc", "codimd", "markdown", "notes", "collaboration", "mcp"],
+  "keywords": [
+    "hedgedoc",
+    "codimd",
+    "markdown",
+    "notes",
+    "collaboration",
+    "mcp"
+  ],
   "userConfig": {
     "server": {
       "type": "string",
@@ -19,14 +29,59 @@
       "type": "string",
       "title": "Tools",
       "description": "Which tool groups the agent gets",
-      "options": ["read,edit,create", "read,edit", "read"],
+      "options": [
+        "read,edit,create",
+        "read,edit",
+        "read"
+      ],
       "default": "read,edit,create"
     }
   },
   "mcpServers": {
     "hedgesync": {
       "command": "hedgesync",
-      "args": ["mcp", "--server", "${user_config.server}", "--tools", "${user_config.tools}"]
+      "args": [
+        "mcp",
+        "--server",
+        "${user_config.server}",
+        "--tools",
+        "${user_config.tools}",
+        "--channel",
+        "${user_config.channel_note}",
+        "--allow",
+        "${user_config.channel_allow}",
+        "--questions=${user_config.channel_questions}"
+      ]
     }
-  }
+  },
+  "channels": [
+    {
+      "server": "hedgesync",
+      "displayName": "HedgeDoc note",
+      "userConfig": {
+        "channel_note": {
+          "type": "string",
+          "title": "Note to listen to",
+          "description": "A HedgeDoc note URL. Requests written there (@claude ...) reach your session when you start Claude Code with: claude --dangerously-load-development-channels plugin:hedgesync@hedgesync. Leave empty for no channel.",
+          "default": ""
+        },
+        "channel_allow": {
+          "type": "string",
+          "title": "Only requests by",
+          "description": "Your HedgeDoc display name: requests by others are ignored. Strongly recommended; anyone who can edit the note could otherwise write into your session.",
+          "default": ""
+        },
+        "channel_questions": {
+          "type": "string",
+          "title": "Also questions",
+          "description": "Also take paragraphs ending in a question mark as requests, without @claude",
+          "options": [
+            "no",
+            "yes"
+          ],
+          "default": "no"
+        }
+      }
+    }
+  ]
 }
