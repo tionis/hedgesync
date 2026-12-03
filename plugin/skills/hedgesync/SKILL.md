@@ -25,8 +25,12 @@ Both use the same login.
 ## Before you start
 
 ```sh
+hedgesync --version                      # 3 or later; older: hedgesync self-update
 hedgesync me https://md.example.com      # who you are signed in as there
 ```
+
+If a command below is unknown, the installed hedgesync is too old: ask the
+user before running `hedgesync self-update` (it replaces the binary).
 
 If that says you are not signed in, notes that anyone may edit still work as a
 guest. For everything else, ask the user to sign in once (it opens nothing, it

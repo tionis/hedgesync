@@ -53,7 +53,20 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     }
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| {
+        if e.kind() == clap::error::ErrorKind::InvalidSubcommand {
+            // A command from a newer release (agents follow docs written
+            // for the latest one).
+            let _ = e.print();
+            eprintln!(
+                "\nThis is hedgesync {}; the command may be from a newer release. \
+Update with: hedgesync self-update",
+                env!("CARGO_PKG_VERSION")
+            );
+            std::process::exit(2);
+        }
+        e.exit()
+    });
     let ctx = Context::new(&cli.global);
     match commands::run(&ctx, cli.command) {
         Ok(()) => ExitCode::SUCCESS,

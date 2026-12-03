@@ -14,6 +14,8 @@
   servers.
 - `hedgesync help assistant` shows how to keep it running with
   `systemd-run --user`.
+- An unknown command says which version is installed and suggests
+  `hedgesync self-update`; the skill tells agents to check the version.
 
 ## 3.1.0 (2026-12-03)
 
