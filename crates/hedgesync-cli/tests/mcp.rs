@@ -16,6 +16,8 @@ struct Mcp {
     next_id: u64,
     /// Notifications seen while waiting for responses.
     notifications: Vec<Value>,
+    /// The initialize result.
+    init: Value,
 }
 
 fn cookie_file() -> std::path::PathBuf {
@@ -28,6 +30,10 @@ fn cookie_file() -> std::path::PathBuf {
 
 impl Mcp {
     fn start(args: &[&str], cookie: Option<&str>) -> Mcp {
+        Mcp::start_with(args, cookie, "2025-06-18")
+    }
+
+    fn start_with(args: &[&str], cookie: Option<&str>, version: &str) -> Mcp {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hedgesync"));
         cmd.arg("mcp")
             .args(args)
@@ -49,12 +55,13 @@ impl Mcp {
                 let _ = tx.send(serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}")));
             }
         });
-        let mut mcp = Mcp { child, stdin, rx, next_id: 1, notifications: Vec::new() };
+        let mut mcp = Mcp { child, stdin, rx, next_id: 1, notifications: Vec::new(), init: Value::Null };
         let init = mcp.request(
             "initialize",
-            json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }),
+            json!({ "protocolVersion": version, "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }),
         );
         assert_eq!(init["result"]["serverInfo"]["name"], "hedgesync", "{init}");
+        mcp.init = init["result"].clone();
         mcp.notify("notifications/initialized", json!({}));
         mcp
     }
@@ -187,6 +194,59 @@ fn tools_read_edit_and_wait() {
     assert!(resource["result"]["contents"][0]["text"].as_str().unwrap().ends_with("done"), "{resource}");
     let prompt = mcp.request("prompts/get", json!({ "name": "work_in_note", "arguments": { "url": url } }));
     assert!(prompt["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("until \"@agent\""));
+}
+
+#[test]
+fn channel_pushes_requests_and_replies_fill_them_in() {
+    let server = TestServer::start();
+    server.add_note("meet", "# Meeting\n\n@claude an old request\n");
+    let url = format!("{}/meet", server.url());
+    // Claude Code registers a channel only on a 2025 revision.
+    let mut mcp = Mcp::start_with(&["--channel", &url, "--settle", "0.2"], None, "2026-07-28");
+    assert_eq!(mcp.init["protocolVersion"], "2025-11-25", "{}", mcp.init);
+    assert_eq!(mcp.init["capabilities"]["experimental"], json!({ "claude/channel": {} }));
+    assert!(mcp.init["instructions"].as_str().unwrap().contains("<channel source=\"hedgesync\">"));
+    let tools = mcp.request("tools/list", json!({}));
+    assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "reply"));
+
+    // Wait until the watcher has the note, or the edit counts as old.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.connections("meet") < 1 {
+        assert!(Instant::now() < deadline, "the channel never opened the note");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    server.edit("meet", "# Meeting\n\n@claude an old request\n\nWhat is due, @claude?\n\nNext item.");
+    let event = mcp.wait_notification("notifications/claude/channel");
+    let params = &event["params"];
+    assert_eq!(params["meta"]["note"], url);
+    assert_eq!(params["meta"]["request_id"], "r1");
+    assert!(params["content"].as_str().unwrap().starts_with("What is due, @claude?\n\n"), "{event}");
+    // Claimed in the note while the agent works.
+    assert!(server.text("meet").unwrap().contains("What is due, @claude?\n\n> **claude:** <!-- hedgesync:"));
+
+    let (text, _, error) = mcp.call("reply", json!({ "request_id": "r7", "text": "x" }));
+    assert!(error && text.contains("Waiting: r1."), "{text}");
+    let (text, _, error) = mcp.call("reply", json!({ "request_id": "r1", "text": "The report, by Friday." }));
+    assert!(!error, "{text}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let want = "# Meeting\n\n@claude an old request\n\nWhat is due, @claude?\n\n> **claude:** The report, by Friday.\n\nNext item.";
+    while server.text("meet").unwrap() != want {
+        assert!(Instant::now() < deadline, "reply not written: {:?}", server.text("meet"));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn channel_options_are_checked() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+        .args(["mcp", "--channel", "https://md.example.com/abc", "--read-only"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--channel needs the edit tools"));
+    let out = Command::new(env!("CARGO_BIN_EXE_hedgesync")).args(["mcp", "--allow", "alice"]).output().unwrap();
+    assert!(!out.status.success());
 }
 
 #[test]

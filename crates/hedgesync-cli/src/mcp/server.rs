@@ -117,7 +117,24 @@ impl Server {
     }
 }
 
+impl Server {
+    /// Claude Code does not register a channel that negotiates 2026-07-28
+    /// (https://code.claude.com/docs/en/channels), so a channel server
+    /// speaks the 2025 revisions only.
+    fn newest(&self) -> ProtocolVersion {
+        if self.tools.channel.is_some() {
+            ProtocolVersion::LATEST_WITH_INITIALIZE
+        } else {
+            ProtocolVersion::LATEST
+        }
+    }
+}
+
 impl ServerHandler for Server {
+    fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {
+        std::borrow::Cow::Borrowed(ProtocolVersion::known_up_to(&self.newest()))
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut capabilities = json!({ "tools": {} });
         if self.has("read_note") {
@@ -127,8 +144,11 @@ impl ServerHandler for Server {
         if self.has_prompt() {
             capabilities["prompts"] = json!({});
         }
+        if self.tools.channel.is_some() {
+            capabilities["experimental"] = json!({ "claude/channel": {} });
+        }
         model(json!({
-            "protocolVersion": ProtocolVersion::LATEST,
+            "protocolVersion": self.newest(),
             "capabilities": capabilities,
             "serverInfo": {
                 "name": "hedgesync", "title": "HedgeDoc (hedgesync)", "version": env!("CARGO_PKG_VERSION"),

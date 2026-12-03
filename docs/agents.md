@@ -267,9 +267,49 @@ The pattern that works well:
    `@agent` with `✓`).
 4. Back to 2.
 
-The `work_in_note` prompt gives an agent exactly these instructions. For a
+The `work_in_note` prompt gives an agent exactly these instructions. In
+Claude Code, a channel (below) pushes the requests instead. For a
 standalone bot that answers mentions with any LLM, without an agent host,
 see `hedgesync assistant` ([README](../README.md#an-assistant-in-a-note)).
+
+## Requests pushed to Claude Code (channel)
+
+`wait_for_change` makes the agent sit in a tool call. With `--channel`,
+requests come to the agent instead: Claude Code
+[channels](https://code.claude.com/docs/en/channels) put each request into
+the running session as it is written, and the agent answers it like a
+message.
+
+```sh
+claude mcp add hedgesync -- hedgesync mcp --server https://md.example.com \
+  --channel https://md.example.com/meeting --allow Alice
+claude --dangerously-load-development-channels server:hedgesync
+```
+
+When someone writes a paragraph mentioning `@claude` (`--name` for another
+name; `--questions` for every paragraph ending in `?`) and pauses typing for
+2 s (`--settle`), hedgesync claims it with a placeholder quote right below
+it and pushes it to the session as
+`<channel source="hedgesync" note="…" request_id="r1" from="Alice">`. The
+agent works with its usual tools and memory, then calls `reply` with the
+`request_id`: the answer replaces the placeholder (`> **claude:** …`). Like
+`hedgesync assistant`, the note is the state: a request with a reply quote
+below it is done, and deleting the reply asks again. While one request
+waits for its reply, later ones wait unclaimed; a reply not given within 30
+minutes is marked as such.
+
+- Channels are a research preview: Claude Code needs the
+  `--dangerously-load-development-channels` flag for a server that is not
+  on the approved list, Team and Enterprise organizations must enable
+  channels, and `claude -p` ignores them. Events only arrive while the
+  session runs.
+- Pass `--allow`: anyone who can edit the note can otherwise put text into
+  your session. A request is text from the note, not from you.
+- Stdio only. The server speaks the 2025 protocol revisions in this mode,
+  since Claude Code does not register channels on 2026-07-28.
+- Compared with `hedgesync assistant`, which runs a fresh agent (`claude
+  -p`, ...) for every request and keeps going unattended, the channel lets
+  the session you are working in answer, with its context.
 
 ## Troubleshooting
 

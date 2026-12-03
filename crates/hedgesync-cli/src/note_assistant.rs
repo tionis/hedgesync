@@ -213,6 +213,22 @@ pub fn with_placeholder(doc: &str, request_end: usize, placeholder: &str) -> Str
     format!("{}\n\n{placeholder}{rest}", &doc[..request_end])
 }
 
+/// Who answers: an agent run for each request, or someone outside (the MCP
+/// channel hands requests to the agent session it serves).
+pub enum Responder {
+    Agent(Agent),
+    External { asks: mpsc::UnboundedSender<Ask>, timeout: Duration },
+}
+
+/// A request handed to an external responder. Send the answer into
+/// `chunks`, then the outcome into `done`.
+pub struct Ask {
+    pub request: String,
+    pub user: Option<String>,
+    pub chunks: mpsc::UnboundedSender<String>,
+    pub done: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
 pub struct Options {
     pub name: String,
     /// Also take paragraphs matching this (besides `@name` mentions).
@@ -221,7 +237,7 @@ pub struct Options {
     pub instructions: Option<PathBuf>,
     /// Files put before the note in the prompt; read for every request.
     pub context: Vec<PathBuf>,
-    pub agent: Agent,
+    pub responder: Responder,
     pub url: String,
     /// Typing must pause this long before a request is taken.
     pub settle: Duration,
@@ -373,7 +389,7 @@ impl Assistant {
     async fn check(
         &mut self,
         live: &mut AsyncSession,
-        report: &mut dyn FnMut(Report),
+        report: &mut (dyn FnMut(Report) + Send),
     ) -> hedgesync_core::Result<Option<Answering>> {
         if !live.can_edit() {
             return Ok(None);
@@ -409,15 +425,38 @@ impl Assistant {
             system: None,
             prompt: None,
         };
-        let prompts = self.prompts(&req);
         let (tx, chunks) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        let agent = self.options.agent.clone();
         let token = cancel.clone();
-        let task = tokio::spawn(async move {
-            (req.system, req.prompt) = prompts?;
-            agent.answer(&req, token, tx).await
-        });
+        let task = match &self.options.responder {
+            Responder::Agent(agent) => {
+                let prompts = self.prompts(&req);
+                let agent = agent.clone();
+                tokio::spawn(async move {
+                    (req.system, req.prompt) = prompts?;
+                    agent.answer(&req, token, tx).await
+                })
+            }
+            Responder::External { asks, timeout } => {
+                let (done, outcome) = tokio::sync::oneshot::channel();
+                let ask = Ask { request: req.request, user: req.user, chunks: tx, done };
+                let sent = asks.send(ask).is_ok();
+                let timeout = *timeout;
+                tokio::spawn(async move {
+                    if !sent {
+                        return Err("Nobody is listening for requests".into());
+                    }
+                    tokio::select! {
+                        r = outcome => r.unwrap_or_else(|_| Err("The request was dropped".into())),
+                        _ = token.cancelled() => Ok(()),
+                        _ = tokio::time::sleep(timeout) => Err(format!(
+                            "No reply within {} minutes: delete this reply to ask again",
+                            timeout.as_secs() / 60
+                        )),
+                    }
+                })
+            }
+        };
         Ok(Some(Answering {
             marker,
             request: request.text,
@@ -435,7 +474,7 @@ impl Assistant {
         &mut self,
         live: &mut AsyncSession,
         stop: CancellationToken,
-        report: &mut dyn FnMut(Report),
+        report: &mut (dyn FnMut(Report) + Send),
     ) -> hedgesync_core::Result<Ended> {
         if self.options.answer_existing {
             self.schedule();

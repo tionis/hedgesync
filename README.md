@@ -514,6 +514,12 @@ into a note; the `work_in_note` prompt sets that up. Notes are also
 resources (the note URL is the resource URI), and subscribers are told when
 they change. Logins are the CLI's.
 
+In Claude Code, `--channel <note>` pushes requests written in a note into
+the running session instead: someone writes `@claude ...`, the agent gets
+it as a [channel](https://code.claude.com/docs/en/channels) event, and its
+`reply` appears below the request (see
+[docs/agents.md](docs/agents.md#requests-pushed-to-claude-code-channel)).
+
 Limit what an agent can do:
 
 ```sh

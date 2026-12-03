@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agents::{seconds, AgentArgs};
 use crate::context::{note_arg, Context};
 use crate::error::{CliError, Result};
-use crate::note_assistant::{Assistant as Runner, Ended, Options, Report, QUESTIONS};
+use crate::note_assistant::{Assistant as Runner, Ended, Options, Report, Responder, QUESTIONS};
 
 /// Answer @mentions in a note with an AI agent (any CLI or API)
 #[derive(Args)]
@@ -147,7 +147,7 @@ impl Assistant {
                 pattern,
                 instructions: self.instructions.clone(),
                 context: self.context.clone(),
-                agent: choice.agent,
+                responder: Responder::Agent(choice.agent),
                 url: note.url(),
                 settle,
                 allow: (!allow.is_empty()).then_some(allow),

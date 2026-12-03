@@ -16,10 +16,29 @@ speaks the current revision (2026-07-28) and the 2025 ones.
 | edit | `append_to_note` | Add text at the end |
 | edit | `write_note` | Replace the whole note; refused if it changed since you read it |
 | create | `create_note` | New note, returns its URL |
+| edit | `reply` | With `--channel`: answer a request that arrived as a channel event |
 
 Notes are also resources: the note URL is the resource URI, and subscribers
 are told when the note changes. The prompt `work_in_note` sets an agent up to
 take requests written into a note.
+
+## Requests pushed into a Claude Code session
+
+With `--channel <note-url>`, requests people write in that note (a
+paragraph mentioning `@claude`; `--questions` for any paragraph ending in
+`?`) arrive in the running Claude Code session as
+`<channel source="hedgesync" note="..." request_id="r1" from="Alice">`
+events, already claimed in the note with a placeholder reply. Do what the
+request asks, then call `reply` with its `request_id`; the answer replaces
+the placeholder. Set it up only when the user asks for it:
+
+```sh
+claude mcp add hedgesync -- hedgesync mcp --channel https://md.example.com/abc --allow Alice
+claude --dangerously-load-development-channels server:hedgesync   # channels are a research preview
+```
+
+`--allow` keeps others who can edit the note out of the session. Without a
+channel (other clients, `claude -p`), use `wait_for_change` in a loop.
 
 ## Registering it
 

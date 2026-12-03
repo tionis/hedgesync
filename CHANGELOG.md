@@ -14,6 +14,13 @@
   servers.
 - `hedgesync help assistant` shows how to keep it running with
   `systemd-run --user`.
+- MCP: `--channel <note>` makes the server a Claude Code channel: requests
+  written in the note (`@claude ...`, or `--questions`) are claimed with a
+  placeholder and pushed into the running session as they are written, no
+  polling; the agent answers with the new `reply` tool, which fills in the
+  placeholder. `--allow`, `--name`, `--match` and `--settle` work as in
+  `assistant`. In this mode the server speaks the 2025 protocol revisions,
+  since Claude Code does not register channels on 2026-07-28.
 - An unknown command says which version is installed and suggests
   `hedgesync self-update`; the skill tells agents to check the version.
 

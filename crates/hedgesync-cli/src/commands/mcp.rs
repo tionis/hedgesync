@@ -2,15 +2,21 @@
 //! Cursor, ...) can read and edit HedgeDoc notes as collaborators.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Args;
 use rmcp::ServiceExt;
 
+use crate::agents::seconds;
 use crate::context::{note_arg, server_arg, Context};
 use crate::error::{CliError, Result};
+use crate::mcp::channel::{ChannelInfo, ChannelOptions};
 use crate::mcp::http::{is_loopback, parse_listen, HttpOptions};
 use crate::mcp::server::Server;
 use crate::mcp::tools::{group_names, Group, ToolOptions, Tools};
+use crate::note_assistant::QUESTIONS;
+use hedgesync_core::note_ref::NoteRef;
 
 /// Serve HedgeDoc notes to AI agents (Model Context Protocol)
 #[derive(Args)]
@@ -36,12 +42,23 @@ agent can take requests written into a note.
 
 TOOLS (by group):
   read     list_notes, search_notes, read_note, wait_for_change
-  edit     edit_note, edit_section, append_to_note, write_note
+  edit     edit_note, edit_section, append_to_note, write_note (and reply,
+           with --channel)
   create   create_note
 
 Notes are also resources (their URL is the resource URI; subscribe to hear
 about changes), and the prompt work_in_note sets an agent up to take requests
 written into a note.
+
+CHANNEL (Claude Code): with --channel <note>, requests people write in the
+note (a paragraph mentioning @claude, or --questions) reach the running
+Claude Code session as they happen, no polling: each is claimed with a
+placeholder reply below it and pushed as a channel event; the agent answers
+with the reply tool. Stdio only, and Claude Code must be started with the
+channel enabled (a research preview):
+
+  claude mcp add hedgesync -- hedgesync mcp --channel <url> --allow <your name>
+  claude --dangerously-load-development-channels server:hedgesync
 
 Everyone who gets in works as this machine's HedgeDoc login. Logins are the
 CLI's (hedgesync login <server> --save, or HEDGEDOC_COOKIE).
@@ -86,6 +103,28 @@ pub struct Mcp {
     /// proxy: https://mcp.example.com (an origin)
     #[arg(long, value_name = "URL")]
     public_url: Option<String>,
+    /// Push requests written in this note to the agent session, as a Claude
+    /// Code channel (repeatable; stdio only)
+    #[arg(long, value_name = "URL")]
+    channel: Vec<String>,
+    /// With --channel: the name people mention, @<name> (default claude)
+    #[arg(long, value_name = "NAME", requires = "channel")]
+    name: Option<String>,
+    /// With --channel: only requests by this user (repeatable; HedgeDoc
+    /// display names)
+    #[arg(long, value_name = "USER", requires = "channel")]
+    allow: Vec<String>,
+    /// With --channel: also paragraphs ending in a question mark are requests
+    #[arg(long, requires = "channel", conflicts_with = "match")]
+    questions: bool,
+    /// With --channel: also paragraphs matching this regular expression are
+    /// requests
+    #[arg(long, value_name = "REGEX", requires = "channel")]
+    r#match: Option<String>,
+    /// With --channel: pause in typing, in seconds, before a request is taken
+    /// (default 2)
+    #[arg(long, value_name = "SECONDS", requires = "channel")]
+    settle: Option<f64>,
 }
 
 impl Mcp {
@@ -120,11 +159,62 @@ impl Mcp {
             })?;
             notes.insert(note.url());
         }
-        Ok(ToolOptions { default_server, groups, notes: (!notes.is_empty()).then_some(notes) })
+        let channel = if self.channel.is_empty() {
+            None
+        } else {
+            if !groups.contains(&Group::Edit) {
+                return Err(CliError::new("--channel needs the edit tools (its replies are edits)")
+                    .hint("Drop --read-only, or add edit to --tools"));
+            }
+            let notes: Vec<String> = self.channel_notes()?.iter().map(|n| n.url()).collect();
+            Some(ChannelInfo { replies: Arc::default(), notes, name: self.channel_name()? })
+        };
+        Ok(ToolOptions { default_server, groups, notes: (!notes.is_empty()).then_some(notes), channel })
+    }
+
+    fn channel_notes(&self) -> Result<Vec<NoteRef>> {
+        self.channel
+            .iter()
+            .map(|spec| {
+                note_arg(spec).map_err(|e| {
+                    CliError::new(format!("Invalid --channel \"{spec}\": {}", e.message))
+                        .hint("Use --channel <note-url> (repeatable)")
+                })
+            })
+            .collect()
+    }
+
+    fn channel_name(&self) -> Result<String> {
+        let name = self.name.clone().unwrap_or_else(|| "claude".into());
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+            return Err(CliError::new(format!("Invalid --name \"{name}\" (letters, digits, _ and - only)")));
+        }
+        Ok(name)
+    }
+
+    fn channel_options(&self) -> Result<ChannelOptions> {
+        let pattern = if self.questions { Some(QUESTIONS.to_owned()) } else { self.r#match.clone() };
+        let pattern = pattern
+            .map(|p| regex::Regex::new(&p).map_err(|e| CliError::new(format!("Invalid --match: {e}"))))
+            .transpose()?;
+        let allow: Vec<String> = self.allow.iter().map(|a| a.to_lowercase()).collect();
+        Ok(ChannelOptions {
+            notes: self.channel_notes()?,
+            name: self.channel_name()?,
+            allow: (!allow.is_empty()).then_some(allow),
+            pattern,
+            settle: seconds(self.settle, 2.0, "--settle")?,
+        })
     }
 
     pub fn run(self, ctx: &Context) -> Result<()> {
         let options = self.tool_options()?;
+        if self.http.is_some() && !self.channel.is_empty() {
+            return Err(CliError::new("--channel works on stdio only").hint(
+                "Claude Code runs channel servers as subprocesses: claude mcp add ... -- hedgesync mcp --channel <url>",
+            ));
+        }
+        let channel = if self.channel.is_empty() { None } else { Some(self.channel_options()?) };
         if self.http.is_none() && (self.public_url.is_some() || !self.owner.is_empty()) {
             let option = if self.public_url.is_some() { "--public-url" } else { "--owner" };
             return Err(CliError::new(format!("{option} goes with --http")));
@@ -139,6 +229,7 @@ impl Mcp {
             .map_err(|e| CliError::new(format!("Could not start the runtime: {e}")))?;
         let mut quiet = ctx.clone();
         quiet.quiet = true; // stdout is the protocol; connection messages would only clutter stderr
+        let quiet_ctx = quiet.clone();
         rt.block_on(async move {
             let tools = Tools::new(quiet, options);
             if let Some(http) = http {
@@ -151,7 +242,26 @@ impl Mcp {
                 .serve(rmcp::transport::stdio())
                 .await
                 .map_err(|e| CliError::new(format!("MCP handshake failed: {e}")))?;
+            let stop = tokio_util::sync::CancellationToken::new();
+            let watchers = match (channel, &tools.channel) {
+                (Some(options), Some(info)) => crate::mcp::channel::start(
+                    &quiet_ctx,
+                    options,
+                    info.replies.clone(),
+                    running.peer().clone(),
+                    stop.clone(),
+                ),
+                _ => Vec::new(),
+            };
             let _ = running.waiting().await;
+            // Leave no placeholder behind.
+            stop.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                for w in watchers {
+                    let _ = w.await;
+                }
+            })
+            .await;
             server.release().await;
             tools.close_all().await;
             Ok(())
