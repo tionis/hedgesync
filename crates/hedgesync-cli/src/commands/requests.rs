@@ -101,6 +101,10 @@ pub struct Requests {
     /// note has all of it)
     #[arg(long, value_name = "N", default_value_t = 2000)]
     max_chars: usize,
+    /// Log on stderr, one line per decision, why a request waits or is
+    /// taken (the author's cursor as HedgeDoc reports it, the pause needed)
+    #[arg(long)]
+    debug: bool,
 }
 
 /// Where a run remembers the requests it left alone: per note, name and
@@ -196,6 +200,7 @@ impl Requests {
                 answer_existing: self.existing,
                 update: Duration::from_millis(300),
                 memory,
+                debug: self.debug,
             });
             let stop = CancellationToken::new();
             let on_signal = stop.clone();

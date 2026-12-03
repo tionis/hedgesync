@@ -363,13 +363,24 @@ request open), from any process, also after `requests` stopped: the
 placeholder carries the request's id, so the note itself is the state.
 
 - **Half-written requests.** A request is taken when typing pauses for
-  `--settle` seconds (2) *and* its author's cursor has left the paragraph
-  (they moved on, switched windows or left the note). While the cursor is
-  still in it, the pause must be `--hold` seconds (15), so a pause in the
-  middle of a sentence does not send half a question. Without cursor
-  information (an author hedgesync cannot match to a connection, edits
-  through the API), `--hold` applies until the paragraph ends like a
-  sentence (`.`, `?`, `!`, `:`, a closing bracket or quote).
+  `--settle` seconds (2) *and* its author's cursor is on another line of
+  the note. While the cursor is still in the paragraph (or on the empty
+  line below it), the pause must be `--hold` seconds (15), so a pause in
+  the middle of a sentence does not send half a question. Without a cursor
+  to go by, `--hold` applies until the paragraph ends like a sentence (`.`,
+  `?`, `!`, `:`, a closing bracket or quote): when the author's editor has
+  lost focus (HedgeDoc drops the cursor when they switch windows), they
+  left the note, hedgesync cannot match them to a connection by display
+  name, or the text came through the API.
+- **Why it waited.** `--debug` logs on stderr, one line per decision, why a
+  request waits or was taken, with the author's connections and cursor
+  lines as HedgeDoc reports them and the pause needed:
+  `debug: waiting "@claude Please explain the" by "Alice": cursor inside
+  (request at line 3; author: "Alice" [N2oU1b] at line 3); needs a 15.0s
+  pause, paused 2.0s`. Stdout keeps only the events.
+- **Quoted mentions count.** A mention anywhere in a paragraph makes it a
+  request, also in pasted or quoted text; to name it without asking, write
+  it as code (`` `@claude` ``) or put the text in a code block.
 - **Edits after the claim.** If the request is edited after it was printed,
   an `update` line with the same id brings the whole new text once typing
   settles again (the same rules). The placeholder carries a fingerprint of

@@ -96,14 +96,15 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Whether `text` mentions `@name` (not inside a word or another mention).
+/// Whether `text` mentions `@name` (not inside a word or another mention,
+/// nor as inline code: `` `@name` `` names it without asking).
 fn mentions(text: &str, name: &str) -> bool {
     let lower = text.to_lowercase();
     let needle = format!("@{}", name.to_lowercase());
     lower.match_indices(&needle).any(|(i, m)| {
         let before = lower[..i].chars().next_back();
         let after = lower[i + m.len()..].chars().next();
-        before.is_none_or(|c| !is_word(c) && c != '@') && after.is_none_or(|c| !is_word(c) && c != '-')
+        before.is_none_or(|c| !is_word(c) && c != '@' && c != '`') && after.is_none_or(|c| !is_word(c) && c != '-')
     })
 }
 
@@ -466,6 +467,8 @@ pub struct Options {
     /// Remembers which requests were already in the note, so a restart
     /// takes those written while it was not running (and only those).
     pub memory: Option<PathBuf>,
+    /// Log on stderr why each request waits or is taken.
+    pub debug: bool,
 }
 
 /// What happened, for the log.
@@ -608,6 +611,8 @@ pub struct Assistant {
     changed: Instant,
     /// A request waits for its author to finish: cursor moves matter.
     holding: bool,
+    /// The last `--debug` decision, so a repeat is not logged again.
+    last_trace: Option<String>,
     seq: u64,
 }
 
@@ -630,6 +635,7 @@ impl Assistant {
             due: None,
             changed: Instant::now(),
             holding: false,
+            last_trace: None,
             seq: 0,
         }
     }
@@ -667,49 +673,88 @@ impl Assistant {
         self.due = Some(self.due.map_or(at, |d| d.min(at)));
     }
 
-    /// Where the author of `block` has their cursor.
-    fn cursor_at(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> CursorAt {
-        let Some(author) = author else { return CursorAt::Unknown };
-        let own = live.own_user().map(|u| u.id.clone());
-        let theirs: Vec<_> = live
-            .users()
-            .filter(|u| Some(&u.id) != own.as_ref())
-            .filter(|u| u.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(author)))
-            .collect();
+    /// Where the author of `block` has their cursor, and what was seen (for
+    /// `--debug`). Their cursor counts only where they are connected and
+    /// their editor has focus (HedgeDoc drops the cursor on blur): else
+    /// Unknown, as when the names do not match.
+    fn cursor_at(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> (CursorAt, String) {
         let first = doc[..block.start].matches('\n').count() as u32;
         let last = first + block.text.matches('\n').count() as u32;
+        let lines =
+            if first == last { format!("line {}", first + 1) } else { format!("lines {}-{}", first + 1, last + 1) };
+        let own = live.own_user().map(|u| u.id.clone());
+        let others: Vec<_> = live.users().filter(|u| Some(&u.id) != own.as_ref()).collect();
+        let seen = |u: &&hedgesync_core::presence::User| {
+            let name = crate::event_line::quote(u.name.as_deref().unwrap_or("?"));
+            let short: String = u.id.chars().take(6).collect();
+            match u.cursor {
+                Some(c) => format!("{name} [{short}] at line {}", c.line + 1),
+                None => format!("{name} [{short}] no cursor"),
+            }
+        };
+        let Some(author) = author else {
+            return (CursorAt::Unknown, format!("author unknown; request at {lines}"));
+        };
+        let theirs: Vec<_> =
+            others.iter().filter(|u| u.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(author))).collect();
+        if theirs.is_empty() {
+            let list = others.iter().map(seen).collect::<Vec<_>>().join(", ");
+            let list = if list.is_empty() { "nobody".into() } else { list };
+            return (CursorAt::Unknown, format!("author not connected by that name; connected: {list}"));
+        }
+        let detail =
+            format!("request at {lines}; author: {}", theirs.iter().map(|u| seen(u)).collect::<Vec<_>>().join(", "));
         // The empty line right below counts: a single Enter continues it.
         let below_empty = doc[block.end..].strip_prefix('\n').is_some_and(|r| r.starts_with('\n') || r.is_empty());
-        let inside = theirs
-            .iter()
-            .filter_map(|u| u.cursor)
-            .any(|c| (first..=last).contains(&c.line) || (c.line == last + 1 && below_empty));
-        if inside {
-            CursorAt::Inside
+        let cursors: Vec<_> = theirs.iter().filter_map(|u| u.cursor).collect();
+        if cursors.is_empty() {
+            (CursorAt::Unknown, detail)
+        } else if cursors.iter().any(|c| (first..=last).contains(&c.line) || (c.line == last + 1 && below_empty)) {
+            (CursorAt::Inside, detail)
         } else {
-            CursorAt::Elsewhere
+            (CursorAt::Elsewhere, detail)
         }
     }
 
-    /// How long typing must have paused before `block` counts as written.
-    fn pause_needed(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> Duration {
+    /// How long typing must have paused before `block` counts as written,
+    /// and why.
+    fn pause_needed(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> (Duration, String) {
         let hold = self.options.hold.max(self.options.settle);
-        match self.cursor_at(live, doc, block, author) {
-            CursorAt::Inside => hold,
-            CursorAt::Elsewhere => self.options.settle,
-            CursorAt::Unknown if looks_finished(&block.text) => self.options.settle,
-            CursorAt::Unknown => hold,
-        }
+        let (at, detail) = self.cursor_at(live, doc, block, author);
+        let finished = looks_finished(&block.text);
+        let (pause, why) = match at {
+            CursorAt::Inside => (hold, "cursor inside"),
+            CursorAt::Elsewhere => (self.options.settle, "cursor elsewhere"),
+            CursorAt::Unknown if finished => (self.options.settle, "no cursor, ends like a sentence"),
+            CursorAt::Unknown => (hold, "no cursor, does not end like a sentence"),
+        };
+        (pause, format!("{why} ({detail})"))
     }
 
     /// Whether `block` is written: else when to look again.
     fn ready(&mut self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> bool {
-        let at = self.changed + self.pause_needed(live, doc, block, author);
-        if Instant::now() >= at {
+        let (needed, why) = self.pause_needed(live, doc, block, author);
+        let paused = Instant::now().duration_since(self.changed);
+        let ready = paused >= needed;
+        if self.options.debug {
+            let state = format!(
+                "{} {} by {}: {why}; needs a {:.1}s pause",
+                if ready { "taken" } else { "waiting" },
+                crate::event_line::quote(&crate::event_line::cut(&block.text, 60).0),
+                crate::event_line::quote(author.unwrap_or("?")),
+                needed.as_secs_f64(),
+            );
+            if self.last_trace.as_deref() != Some(state.as_str()) {
+                let expired = if ready && needed > self.options.settle { " (hold expired)" } else { "" };
+                eprintln!("debug: {state}, paused {:.1}s{expired}", paused.as_secs_f64());
+                self.last_trace = Some(state);
+            }
+        }
+        if ready {
             return true;
         }
         self.holding = true;
-        self.check_at(at);
+        self.check_at(self.changed + needed);
         false
     }
 
@@ -1108,7 +1153,7 @@ mod tests {
 
     #[test]
     fn finds_requests() {
-        let doc = "# Plan\n\n@claude summarise\nthis\n\n> **claude:** done\n\nmail@claude.com\n\n```\n@claude in code\n\n```\n\nAsk @Claude-bot or @CLAUDE again";
+        let doc = "# Plan\n\n@claude summarise\nthis\n\n> **claude:** done\n\nmail@claude.com\n\nRun `@claude` to ask it\n\n```\n@claude in code\n\n```\n\nAsk @Claude-bot or @CLAUDE again";
         let r = find_requests(doc, &Trigger::mention("claude"));
         assert_eq!(r.len(), 2, "{r:?}");
         assert_eq!(r[0].text, "@claude summarise\nthis");

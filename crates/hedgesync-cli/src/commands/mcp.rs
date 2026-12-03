@@ -134,6 +134,10 @@ pub struct Mcp {
     /// cursor) it does not end like a sentence (default 15)
     #[arg(long, value_name = "SECONDS", requires = "channel")]
     hold: Option<f64>,
+    /// With --channel: log on stderr (the MCP server log), one line per
+    /// decision, why a request waits or is taken
+    #[arg(long, requires = "channel")]
+    debug: bool,
 }
 
 impl Mcp {
@@ -219,6 +223,7 @@ impl Mcp {
             pattern,
             settle: seconds(self.settle, 2.0, "--settle")?,
             hold: seconds(self.hold, 15.0, "--hold")?,
+            debug: self.debug,
         })
     }
 

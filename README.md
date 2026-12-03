@@ -391,8 +391,10 @@ Everyone who can edit the note can use your agent (and your API credits);
 `--allow <user>` limits it to these display names.
 
 A request is taken once you pause typing (`--settle`, 2 s) and your cursor
-has left it; while your cursor is still in the paragraph it waits for a
-longer pause (`--hold`, 15 s), so half a sentence is not answered. Edit a
+has moved to another line; while your cursor is still in the paragraph, or
+your editor has lost focus and the text does not end like a sentence, it
+waits for a longer pause (`--hold`, 15 s), so half a sentence is not
+answered (`--debug` logs why a request waits). Edit a
 request while it is being answered and the agent starts over; delete it and
 the reply goes too.
 

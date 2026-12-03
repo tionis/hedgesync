@@ -91,6 +91,10 @@ pub struct Assistant {
     /// Also answer requests already in the note
     #[arg(long)]
     answer_existing: bool,
+    /// Log on stderr, one line per decision, why a request waits or is
+    /// taken (the author's cursor as HedgeDoc reports it, the pause needed)
+    #[arg(long)]
+    debug: bool,
     /// Also take paragraphs matching this regular expression as requests
     /// (besides @<name> mentions)
     #[arg(long, value_name = "REGEX", conflicts_with = "questions")]
@@ -166,6 +170,7 @@ impl Assistant {
                 answer_existing: self.answer_existing,
                 update: Duration::from_millis(300),
                 memory: None,
+                debug: self.debug,
             });
             let stop = CancellationToken::new();
             let on_signal = stop.clone();

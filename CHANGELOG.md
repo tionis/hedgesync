@@ -24,8 +24,12 @@
 - Half-written requests are no longer taken: besides the pause in typing
   (`--settle`), the author's cursor must have left the paragraph; while it
   is still there, a longer pause is needed (`--hold`, 15 s; without cursor
-  information, until the paragraph ends like a sentence). For `assistant`,
-  `requests` and `mcp --channel`.
+  information, until the paragraph ends like a sentence). An author whose
+  editor lost focus (no cursor) is not taken as done. For `assistant`,
+  `requests` and `mcp --channel`; `--debug` logs each decision on stderr
+  (the author's connections and cursor lines, the pause needed).
+- A mention written as inline code (`` `@claude` ``) is not a request, as
+  in code blocks already.
 - Requests edited after they were taken are followed: `requests` prints an
   `update` line, the channel pushes another event for the same
   `request_id`, and the assistant starts its agent over with the new text.

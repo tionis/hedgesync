@@ -47,6 +47,8 @@ pub struct ChannelOptions {
     pub pattern: Option<regex::Regex>,
     pub settle: Duration,
     pub hold: Duration,
+    /// Log on stderr why requests wait or are taken.
+    pub debug: bool,
 }
 
 struct Pending {
@@ -218,6 +220,7 @@ async fn watch(
         answer_existing: false,
         update: Duration::from_millis(300),
         memory: None,
+        debug: options.debug,
     });
     // Edits to a request after it was pushed reach the session too.
     let mut follow = {

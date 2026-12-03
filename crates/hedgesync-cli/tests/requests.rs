@@ -328,3 +328,57 @@ fn typing_waits_for_the_author_and_edits_are_followed() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(!server.text("t").unwrap().contains("hedgesync:"), "{:?}", server.text("t"));
 }
+
+#[test]
+fn debug_says_why_and_a_blurred_cursor_does_not_count_as_gone() {
+    let server = TestServer::start();
+    server.add_note("d", "# Notes\n\n");
+    let url = format!("{}/d", server.url());
+    let dir = scratch("debug");
+    let mut child = hedgesync(&dir)
+        .args(["requests", &url, "--settle", "0.3", "--hold", "3", "--debug"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let collect = |from: Box<dyn std::io::Read + Send>, tag: &'static str| {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let into = lines.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(from).lines().map_while(|l| l.ok()) {
+                eprintln!("{tag}: {line}");
+                into.lock().unwrap().push(line);
+            }
+        });
+        lines
+    };
+    let err = collect(Box::new(child.stderr.take().unwrap()), "stderr");
+    let lines = collect(Box::new(child.stdout.take().unwrap()), "stdout");
+    let w = Watcher { child, lines };
+    let debug = || err.lock().unwrap().iter().filter(|l| l.starts_with("debug: ")).cloned().collect::<Vec<_>>();
+    w.wait_line("ready ", 1);
+    let mut alice = Author::join(&server, "d");
+
+    alice.type_at_end("@claude Please explain the");
+    wait_for("a waiting line", || debug().iter().any(|l| l.contains("waiting") && l.contains("cursor inside")));
+    let l = debug().into_iter().find(|l| l.contains("cursor inside")).unwrap();
+    assert!(l.contains(r#""@claude Please explain the" by "Guest "#), "{l}");
+    assert!(l.contains("request at line 3; author: \"Guest ") && l.contains("at line 3)"), "{l}");
+    assert!(l.contains("needs a 3.0s pause"), "{l}");
+
+    // The editor loses focus (HedgeDoc drops the cursor): not "elsewhere",
+    // so the unfinished text still waits for --hold.
+    let blurred = Instant::now();
+    alice.live.set_cursor(None).unwrap();
+    alice.pump();
+    wait_for("a no-cursor line", || debug().iter().any(|l| l.contains("no cursor, does not end like a sentence")));
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!w.lines().iter().any(|l| l.starts_with("request ")), "{:?}", w.lines());
+    let line = w.wait_line("request ", 1);
+    assert!(blurred.elapsed() >= Duration::from_millis(1500), "taken after {:?}", blurred.elapsed());
+    assert!(line.ends_with(r#"text="@claude Please explain the""#), "{line}");
+    let taken = debug().into_iter().find(|l| l.starts_with("debug: taken")).unwrap();
+    assert!(taken.contains("no cursor") && taken.ends_with("(hold expired)"), "{taken}");
+    assert!(!w.lines().iter().any(|l| l.contains("debug")), "stdout stays events: {:?}", w.lines());
+}
