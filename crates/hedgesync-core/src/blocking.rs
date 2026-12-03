@@ -517,9 +517,11 @@ impl LiveSession {
         let uri = request.uri().clone();
         let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
         let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
-        let addrs = (host, port)
+        let proxy = crate::proxy::from_env(uri.scheme_str() == Some("wss"), host);
+        let (dial_host, dial_port) = proxy.as_ref().map_or((host, port), |p| (p.host.as_str(), p.port));
+        let addrs = (dial_host, dial_port)
             .to_socket_addrs()
-            .map_err(|e| Error::new(ErrorKind::Transport, format!("could not resolve {host}: {e}")))?;
+            .map_err(|e| Error::new(ErrorKind::Transport, format!("could not resolve {dial_host}: {e}")))?;
         let mut last = None;
         let mut stream = None;
         for addr in addrs {
@@ -534,11 +536,19 @@ impl LiveSession {
         let stream = stream.ok_or_else(|| {
             Error::new(
                 ErrorKind::Transport,
-                format!("could not connect to {host}:{port}: {}", last.map(|e| e.to_string()).unwrap_or_default()),
+                format!(
+                    "could not connect to {dial_host}:{dial_port}{}: {}",
+                    if proxy.is_some() { " (the proxy)" } else { "" },
+                    last.map(|e| e.to_string()).unwrap_or_default()
+                ),
             )
         })?;
         stream.set_read_timeout(Some(self.connect_timeout)).ok();
         stream.set_write_timeout(Some(self.connect_timeout)).ok();
+        let mut stream = stream;
+        if let Some(proxy) = &proxy {
+            crate::proxy::tunnel_blocking(&mut stream, proxy, host, port)?;
+        }
         let control = stream.try_clone().map_err(|e| Error::new(ErrorKind::Transport, e.to_string()))?;
         *self.cancel.socket.lock().unwrap() = Some(control);
         if self.cancel.is_cancelled() {

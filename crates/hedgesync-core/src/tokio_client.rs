@@ -426,14 +426,33 @@ impl AsyncSession {
         let url = self.session.socket_url();
         let request = crate::transport::ws_request(&url, &self.cookie, &self.headers)?;
         let connector = tokio_tungstenite::Connector::Rustls(crate::transport::rustls_config()?);
-        let handshake = tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector));
+        let uri = request.uri().clone();
+        let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_owned();
+        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+        let proxy = crate::proxy::from_env(uri.scheme_str() == Some("wss"), &host);
+        let handshake = async move {
+            let Some(proxy) = proxy else {
+                return tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
+                    .await
+                    .map_err(Ok);
+            };
+            let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await.map_err(|e| {
+                Err(Error::new(
+                    ErrorKind::Transport,
+                    format!("could not connect to {}:{} (the proxy): {e}", proxy.host, proxy.port),
+                ))
+            })?;
+            crate::proxy::tunnel_async(&mut stream, &proxy, &host, port).await.map_err(Err)?;
+            tokio_tungstenite::client_async_tls_with_config(request, stream, None, Some(connector)).await.map_err(Ok)
+        };
         let ws = match tokio::time::timeout(self.connect_timeout, handshake).await {
+            Ok(Err(Err(e))) => return Err(e),
             Err(_) => return Err(Error::new(ErrorKind::Timeout, "websocket handshake timed out")),
             Ok(Ok((ws, _))) => ws,
-            Ok(Err(tungstenite::Error::Http(resp))) => {
+            Ok(Err(Ok(tungstenite::Error::Http(resp)))) => {
                 return Err(crate::transport::handshake_status_error(resp.status().as_u16()))
             }
-            Ok(Err(e)) => return Err(Error::new(ErrorKind::Transport, format!("websocket handshake failed: {e}"))),
+            Ok(Err(Ok(e))) => return Err(Error::new(ErrorKind::Transport, format!("websocket handshake failed: {e}"))),
         };
         let (mut sink, stream) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();

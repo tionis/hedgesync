@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The realtime connection goes through the HTTP proxy in `HTTPS_PROXY`,
+  `HTTP_PROXY` or `ALL_PROXY` (honouring `NO_PROXY`), as HTTP requests
+  already did. Before, every live command failed where traffic must go
+  through a proxy, such as in Claude Code's sandbox (its Bash and Monitor
+  tools).
+
 ## 3.2.0 (2026-12-03)
 
 ### Added

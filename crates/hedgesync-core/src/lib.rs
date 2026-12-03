@@ -25,6 +25,8 @@ pub mod translate;
 
 #[cfg(feature = "blocking")]
 pub mod blocking;
+#[cfg(any(feature = "blocking", feature = "tokio"))]
+mod proxy;
 #[cfg(feature = "tokio")]
 pub mod tokio_client;
 #[cfg(any(feature = "blocking", feature = "tokio"))]

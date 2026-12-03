@@ -185,6 +185,12 @@ Options may come before or after the arguments, and `--` ends option
 parsing (for text that starts with `-`). Status messages go to stderr, so
 stdout can be piped.
 
+Behind an HTTP proxy, `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` and
+`NO_PROXY` apply to the HTTP requests and the realtime connection alike
+(an `http://` proxy, tunnelled with `CONNECT`; credentials in its URL).
+This includes sandboxes that only let traffic out through a proxy, such as
+Claude Code's.
+
 ### Scripting examples
 
 ```sh
