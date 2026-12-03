@@ -14,6 +14,7 @@ mod mcp;
 mod mirror;
 mod note;
 mod prank;
+mod requests;
 mod self_update;
 mod serve;
 pub mod settings;
@@ -72,6 +73,8 @@ pub enum Command {
     Mcp(mcp::Mcp),
     Agent(agent::Agent),
     Assistant(assistant::Assistant),
+    Requests(requests::Requests),
+    Reply(requests::Reply),
     Transform(transform::Transform),
     Macro(macros::Macros),
     Terminal(terminal::Terminal),
@@ -124,6 +127,8 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::Mcp(c) => c.run(ctx),
         Command::Agent(c) => c.run(ctx),
         Command::Assistant(c) => c.run(ctx),
+        Command::Requests(c) => c.run(ctx),
+        Command::Reply(c) => c.run(ctx),
         Command::Transform(c) => c.run(ctx),
         Command::Macro(c) => c.run(ctx),
         Command::Terminal(c) => c.run(ctx),

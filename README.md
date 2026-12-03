@@ -415,6 +415,16 @@ hedgesync login https://md.example.com -u bot@example.com --save
 hedgesync assistant https://md.example.com/abc --agent claude --name claude
 ```
 
+To have an agent session that is already running answer instead (with its
+own tools and memory), `hedgesync requests <url>` prints one line per new
+request and claims it with a placeholder, for tools that turn a background
+process's output into notifications, such as Claude Code's Monitor; the
+agent answers with `hedgesync reply <url> <id> <text>`. `hedgesync watch
+<url> --match <regex>` prints a line per new match of any pattern (ticked
+boxes, headings) without claiming. Note text in these lines is quoted and
+escaped so it cannot fake a line. See
+[docs/agents.md](docs/agents.md#requests-as-lines-for-a-monitor).
+
 It runs until stopped and reconnects on its own. To keep it running after
 the terminal closes: `systemd-run --user --unit hedgesync-assistant
 hedgesync assistant <url> ...` (log: `journalctl --user -u

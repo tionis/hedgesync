@@ -268,7 +268,7 @@ The pattern that works well:
 4. Back to 2.
 
 The `work_in_note` prompt gives an agent exactly these instructions. In
-Claude Code, a channel (below) pushes the requests instead. For a
+Claude Code, a monitor or a channel (below) pushes the requests instead. For a
 standalone bot that answers mentions with any LLM, without an agent host,
 see `hedgesync assistant` ([README](../README.md#an-assistant-in-a-note)).
 
@@ -326,6 +326,71 @@ minutes is marked as such.
 - Compared with `hedgesync assistant`, which runs a fresh agent (`claude
   -p`, ...) for every request and keeps going unattended, the channel lets
   the session you are working in answer, with its context.
+
+## Requests as lines for a monitor
+
+Agents that can run a background process and get each line it prints as a
+notification (Claude Code's
+[Monitor tool](https://code.claude.com/docs/en/tools-reference)) can serve
+a note without MCP or the channel flag, in a session that keeps its tools
+and memory:
+
+```sh
+hedgesync requests https://md.example.com/meeting --allow Alice   # run as the monitor
+hedgesync reply https://md.example.com/meeting k3x9q2 "The deadline is Friday."
+```
+
+`requests` finds requests like the channel and `hedgesync assistant`
+(`@claude`, `--questions`, `--match`, `--settle`, `--allow`, `--name`),
+claims each with a placeholder quote and prints one line:
+
+```text
+ready note=https://md.example.com/meeting name=claude waiting=-
+request id=k3x9q2 note=https://md.example.com/meeting from="Alice" text="@claude when is the deadline?"
+expired id=k3x9q2 note=https://md.example.com/meeting
+stopped note=https://md.example.com/meeting reason="the note was deleted"
+```
+
+(`--json` prints the same as JSON objects.) The agent answers with `reply`
+(text as arguments, `-f` or stdin; `--interim` shows progress and keeps the
+request open), from any process, also after `requests` stopped: the
+placeholder carries the request's id, so the note itself is the state.
+
+- **Untrusted text.** Each event is one line. Text from the note and user
+  names are always a quoted JSON string after the fields hedgesync sets,
+  with line breaks, Unicode line separators, bidirectional and zero-width
+  characters escaped, so note text cannot end the line, fake an event or
+  forge a field. It is still written by whoever can edit the note: pass
+  `--allow`.
+- **Expiry and restarts.** Claude Code stops a monitor after at most 30
+  minutes; re-arm it with the same command. Nothing is lost: placeholders
+  stay (and `reply` keeps working), `ready` lists the claimed requests still
+  waiting, and requests written while nothing ran are taken on start (a
+  small file in the cache directory remembers which requests were already
+  there, as fingerprints, no text). The first run leaves requests already in
+  the note alone (`--existing` takes them). A claimed request that gets no
+  reply within `--timeout` minutes (60) gets a notice from the next run;
+  deleting it asks again. Several requests can wait at once.
+- **Idle sessions.** Tried with Claude Code 2.1.335: a monitor event
+  wakes an idle interactive session, which answers it. Per Claude Code's
+  documentation, `claude -p` keeps running while its monitors do, up to 10
+  minutes; per the tool's description, lines printed within 200 ms arrive
+  as one notification and a monitor that prints too much is stopped. So
+  `requests` prints nothing but events on stdout (progress goes to stderr:
+  don't merge it in).
+- **Sandbox.** Claude Code runs the monitor command like Bash, in its
+  sandbox when that is on: allow the HedgeDoc host in its network rules.
+  hedgesync goes through the sandbox's proxy (`HTTPS_PROXY`).
+- **Other patterns.** `hedgesync watch <url> --match <regex>` prints one
+  line per new line (or `--paragraphs`) matching the pattern, in the same
+  format and with the same escaping: ticked boxes, new headings, TODOs.
+  It claims nothing; add `--context N` for lines around, `--allow` for
+  authors, `--existing` for what is there at start.
+
+Compared with the channel: no `--dangerously-load-development-channels`
+flag and no MCP server, any agent with such a tool can use it, and
+requests are handled several at a time; but the agent must re-arm the
+monitor, and only Claude Code shows channel events with their metadata.
 
 ## Troubleshooting
 

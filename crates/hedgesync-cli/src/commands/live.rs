@@ -23,19 +23,207 @@ changes, disconnects. With --json, one JSON object per line in either mode.
 
 Runs until Ctrl+C, or until the note is deleted.
 
+MATCHES (--match): one line per line of the note (or paragraph, with
+--paragraphs) that matches the regular expression and is new: added, or
+changed, since the last time typing paused (--settle, here 2 seconds by
+default). What was in the note at start counts as seen (--existing prints it
+too), and an unchanged match is never printed twice. For programs and agents
+reading a line stream, e.g. Claude Code's Monitor tool:
+
+  ready note=https://md.example.com/abc123
+  match note=https://md.example.com/abc123 line=12 from=\"Alice\" text=\"- [x] Book the room\"
+
+Text from the note and user names are a quoted JSON string, last on the line
+(with --context, a \"context\" field after it): note text cannot end the line or
+forge a field. `from` is who last wrote there (\"unknown\" when HedgeDoc did not
+say); --allow keeps only matches by these users. To answer requests written
+into a note, use `hedgesync requests`, which also claims them.
+
 EXAMPLES:
   hedgesync watch https://md.example.com/abc123
   hedgesync watch https://md.example.com/abc123 --events
-  hedgesync watch https://md.example.com/abc123 --events --json | jq .")]
+  hedgesync watch https://md.example.com/abc123 --events --json | jq .
+  hedgesync watch https://md.example.com/abc123 --match '^\\s*[-*] \\[x\\]'       # ticked boxes
+  hedgesync watch https://md.example.com/abc123 --match '^#{1,3} '                # new headings
+  hedgesync watch https://md.example.com/abc123 --match 'TODO|FIXME' --context 2 --allow alice
+  hedgesync watch https://md.example.com/abc123 --match '\\?\\s*$' --paragraphs  # questions")]
 pub struct Watch {
     /// The note's URL
     url: String,
     /// One line per event instead of the text
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with = "match")]
     events: bool,
-    /// Wait this long after the last change before printing the text
-    #[arg(long, value_name = "MS", default_value_t = 300)]
-    settle: u64,
+    /// Wait this long after the last change before printing (default 300;
+    /// 2000 with --match)
+    #[arg(long, value_name = "MS")]
+    settle: Option<u64>,
+    /// Print one line per new line of the note matching this regular
+    /// expression (instead of the text)
+    #[arg(long, value_name = "REGEX")]
+    r#match: Option<String>,
+    /// With --match: match paragraphs instead of lines
+    #[arg(long, requires = "match")]
+    paragraphs: bool,
+    /// With --match: also give this many lines around the match
+    #[arg(long, value_name = "N", requires = "match")]
+    context: Option<usize>,
+    /// With --match: only matches last written by this user (repeatable;
+    /// HedgeDoc display names)
+    #[arg(long, value_name = "USER", requires = "match")]
+    allow: Vec<String>,
+    /// With --match: also print the matches already in the note at start
+    #[arg(long, requires = "match")]
+    existing: bool,
+    /// With --match: cut text longer than this many characters
+    #[arg(long, value_name = "N", default_value_t = 2000, requires = "match")]
+    max_chars: usize,
+}
+
+/// A line or paragraph of the note, by byte offsets, with its line number.
+struct Unit {
+    text: String,
+    start: usize,
+    end: usize,
+    line: usize,
+}
+
+fn units(doc: &str, paragraphs: bool) -> Vec<Unit> {
+    if paragraphs {
+        return crate::note_assistant::blocks(doc)
+            .into_iter()
+            .map(|b| Unit { line: doc[..b.start].matches('\n').count() + 1, text: b.text, start: b.start, end: b.end })
+            .collect();
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (i, l) in doc.split('\n').enumerate() {
+        out.push(Unit { text: l.to_owned(), start: at, end: at + l.len(), line: i + 1 });
+        at += l.len() + 1;
+    }
+    out
+}
+
+/// Lines `n` around the line of `u` (its paragraph's first line).
+fn around(doc: &str, u: &Unit, n: usize) -> String {
+    let lines: Vec<&str> = doc.split('\n').collect();
+    let first = u.line - 1;
+    let last = first + u.text.matches('\n').count();
+    lines[first.saturating_sub(n)..(last + n + 1).min(lines.len())].join("\n")
+}
+
+impl Watch {
+    /// --match: a line per new match.
+    fn run_matches(&self, ctx: &Context, pattern: &str) -> Result<()> {
+        use crate::event_line::{cut, line, Field};
+        use crate::note_assistant::Authorship;
+        use std::collections::HashMap;
+
+        let regex = regex::Regex::new(pattern).map_err(|e| CliError::new(format!("Invalid --match: {e}")))?;
+        let note = note_arg(&self.url)?;
+        let url = note.url();
+        let allow: Vec<String> = self.allow.iter().map(|a| a.to_lowercase()).collect();
+        let settle = Duration::from_millis(self.settle.unwrap_or(2000));
+        let emit = |kind: &str, plain: Vec<(&str, String)>, quoted: Vec<(&str, &str)>| {
+            if ctx.json {
+                let mut m = serde_json::Map::new();
+                m.insert("event".into(), json!(kind));
+                for (k, v) in &plain {
+                    m.insert((*k).into(), v.parse::<u64>().map(Value::from).unwrap_or_else(|_| json!(v)));
+                }
+                for (k, v) in &quoted {
+                    m.insert((*k).into(), json!(v));
+                }
+                println!("{}", crate::event_line::json(&Value::Object(m)));
+            } else {
+                let mut fields: Vec<Field> = plain.into_iter().map(|(k, v)| Field::Plain(k, v)).collect();
+                fields.extend(quoted.into_iter().map(|(k, v)| Field::Quoted(k, v)));
+                println!("{}", line(kind, &fields));
+            }
+        };
+        let mut live = ctx.open(&note)?;
+        let mut authors = Authorship::from_info(live.note_info());
+        let matching = |doc: &str| -> Vec<Unit> {
+            units(doc, self.paragraphs)
+                .into_iter()
+                .filter(|u| !u.text.trim().is_empty() && regex.is_match(&u.text))
+                .collect()
+        };
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        if !self.existing {
+            for u in matching(live.text()) {
+                *seen.entry(u.text).or_default() += 1;
+            }
+        }
+        emit("ready", vec![("note", url.clone())], vec![]);
+        let mut due: Option<Instant> = self.existing.then(Instant::now);
+        loop {
+            let event = match live.next_event(due) {
+                Ok(e) => e,
+                Err(e) => {
+                    let reason = if e.kind() == hedgesync_core::ErrorKind::NotFound {
+                        "the note was deleted".to_owned()
+                    } else {
+                        format!("the connection failed: {e}")
+                    };
+                    emit("stopped", vec![("note", url.clone())], vec![("reason", &reason)]);
+                    return Err(CliError::new(format!("Stopped watching {url}: {reason}")));
+                }
+            };
+            let Some(event) = event else {
+                due = None;
+                let doc = live.text().to_owned();
+                let mut left = std::mem::take(&mut seen);
+                for u in matching(&doc) {
+                    *seen.entry(u.text.clone()).or_default() += 1;
+                    match left.get_mut(&u.text) {
+                        Some(n) if *n > 0 => {
+                            *n -= 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let from = authors.author_in(&doc, u.start, u.end.max(u.start + 1).min(doc.len()));
+                    if !allow.is_empty() && !from.as_ref().is_some_and(|f| allow.contains(&f.to_lowercase())) {
+                        continue;
+                    }
+                    let (text, truncated) = cut(&u.text, self.max_chars.max(1));
+                    let from = from.unwrap_or_else(|| "unknown".into());
+                    let mut plain = vec![("note", url.clone()), ("line", u.line.to_string())];
+                    if truncated {
+                        plain.push(("truncated", "true".into()));
+                    }
+                    let context = self.context.map(|n| around(&doc, &u, n));
+                    let mut quoted = vec![("from", from.as_str()), ("text", text.as_str())];
+                    if let Some(c) = &context {
+                        quoted.push(("context", c));
+                    }
+                    emit("match", plain, quoted);
+                }
+                continue;
+            };
+            match event {
+                Event::Remote { client_id, operation } => {
+                    let user = client_id.as_ref().and_then(|id| live.users().find(|u| &u.id == id));
+                    authors.record(user.and_then(|u| u.name.clone()), &operation);
+                    due = Some(Instant::now() + settle);
+                }
+                Event::Resynced(_) => {
+                    authors = Authorship::from_info(live.note_info());
+                    due = Some(Instant::now() + settle);
+                }
+                Event::Deleted => {
+                    emit("stopped", vec![("note", url.clone())], vec![("reason", "the note was deleted")]);
+                    return Err(CliError::new(format!("Stopped watching {url}: the note was deleted")));
+                }
+                Event::Stopped(e) => {
+                    let reason = format!("the connection failed: {e}");
+                    emit("stopped", vec![("note", url.clone())], vec![("reason", &reason)]);
+                    return Err(CliError::from(e));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Where an operation inserts and deletes, in UTF-16 positions of the text
@@ -62,6 +250,9 @@ fn others(live: &LiveSession) -> BTreeMap<String, User> {
 
 impl Watch {
     pub fn run(self, ctx: &Context) -> Result<()> {
+        if let Some(pattern) = &self.r#match {
+            return self.run_matches(ctx, pattern);
+        }
         let note = note_arg(&self.url)?;
         let mut live = ctx.open(&note)?;
         if !ctx.json {
@@ -91,7 +282,7 @@ impl Watch {
         }
         let mut changed_at: Option<Instant> = None;
         let mut authors: Vec<String> = Vec::new();
-        let settle = Duration::from_millis(self.settle);
+        let settle = Duration::from_millis(self.settle.unwrap_or(300));
         loop {
             let deadline = changed_at.map(|t| t + settle);
             let event = match live.next_event(deadline) {

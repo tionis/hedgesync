@@ -200,6 +200,7 @@ async fn watch(
         allow: options.allow.clone(),
         answer_existing: false,
         update: Duration::from_millis(300),
+        memory: None,
     });
     let ended = runner.run(&mut live, stop.clone(), &mut |_| {}).await;
     let _ = live.flush(Duration::from_secs(5)).await;

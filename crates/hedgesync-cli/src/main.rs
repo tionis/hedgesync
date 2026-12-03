@@ -7,6 +7,7 @@ mod clip_note;
 mod commands;
 mod context;
 mod error;
+mod event_line;
 mod filters;
 mod frontmatter;
 mod interrupt;

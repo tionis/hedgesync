@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- `hedgesync requests <url>` serves a note's requests to an agent session
+  through its background-process notifications (Claude Code's Monitor
+  tool), no MCP server or channel flag needed: it claims each request with
+  a placeholder and prints one line (`request id=... from="..." text="..."`,
+  or `--json`). `hedgesync reply <url> <id> <text>` fills the placeholder,
+  from any process (`--interim` for progress). Requests written while it
+  was not running are taken when it starts again; unanswered placeholders
+  get a notice after `--timeout` minutes. Same options as `assistant`
+  (`--allow`, `--questions`, `--match`, `--settle`, `--name`).
+- `hedgesync watch <url> --match <regex>` prints one line per new line (or
+  `--paragraphs`) matching a pattern, once typing pauses and only once per
+  match, with `--context`, `--allow` and `--existing`.
+- In both, text from the note and user names are quoted and escaped
+  (including Unicode line separators and bidirectional controls), so note
+  text cannot end a line or forge a field.
+- The assistant and the channel know who wrote requests from before they
+  started (HedgeDoc's authorship), so `--allow` accepts those too.
+
 ### Fixed
 
 - The realtime connection goes through the HTTP proxy in `HTTPS_PROXY`,

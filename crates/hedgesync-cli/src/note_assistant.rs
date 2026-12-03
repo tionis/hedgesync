@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use hedgesync_core::presence::Cursor;
+use hedgesync_core::session::{AuthorshipSpan, NoteInfo};
 use hedgesync_core::text::utf16_len;
 use hedgesync_core::tokio_client::AsyncSession;
 use hedgesync_core::{Event, TextOperation};
@@ -213,11 +214,142 @@ pub fn with_placeholder(doc: &str, request_end: usize, placeholder: &str) -> Str
     format!("{}\n\n{placeholder}{rest}", &doc[..request_end])
 }
 
+/// The marker of a request claimed for someone else to answer, in its
+/// placeholder: `<!-- hedgesync:req:<id>:<unix seconds> --> `. The time is
+/// when it was claimed, or last given interim text.
+pub fn request_marker(id: &str, since: i64) -> String {
+    format!("<!-- hedgesync:req:{id}:{since} --> ")
+}
+
+const REQUEST_MARK: &str = "<!-- hedgesync:req:";
+
+/// A claimed request whose placeholder waits for its answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRequest {
+    pub id: String,
+    pub since: i64,
+    /// The reply quote's label.
+    pub name: String,
+    pub marker: String,
+}
+
+/// Whether `id` could be a request id (what `new_id` makes, loosely).
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A new request id: 6 random lower-case letters and digits.
+pub fn new_id() -> String {
+    let mut bytes = [0u8; 6];
+    let _ = getrandom::fill(&mut bytes);
+    let alphabet = b"abcdefghijkmnpqrstuvwxyz23456789";
+    bytes.iter().map(|b| alphabet[*b as usize % alphabet.len()] as char).collect()
+}
+
+/// The claimed requests in the note still waiting for their answer.
+pub fn open_requests(doc: &str) -> Vec<OpenRequest> {
+    let mut out = Vec::new();
+    for (at, _) in doc.match_indices(REQUEST_MARK) {
+        let rest = &doc[at + REQUEST_MARK.len()..];
+        let Some(close) = rest.find(" --> ") else { continue };
+        let Some((id, since)) = rest[..close].split_once(':') else { continue };
+        let Ok(since) = since.parse::<i64>() else { continue };
+        if !valid_id(id) {
+            continue;
+        }
+        // Only in a reply quote's first line: `> **name:** <marker>`.
+        let line_start = doc[..at].rfind('\n').map_or(0, |i| i + 1);
+        let head = &doc[line_start..at];
+        let Some(name) = head.strip_prefix("> **").and_then(|h| h.strip_suffix(":** ")) else { continue };
+        out.push(OpenRequest { id: id.to_owned(), since, name: name.to_owned(), marker: request_marker(id, since) });
+    }
+    out
+}
+
+/// The text of the reply quote at `range`, without its label and marker.
+fn quote_text(doc: &str, (start, end): (usize, usize), name: &str, marker: &str) -> String {
+    let quote = &doc[start..end];
+    let mut lines = quote.split('\n');
+    let first = lines.next().unwrap_or("");
+    let first = first.strip_prefix(&format!("> **{name}:** ")).unwrap_or(first);
+    let first = first.strip_prefix(marker).unwrap_or(first);
+    let mut text = first.to_owned();
+    for l in lines {
+        text.push('\n');
+        text.push_str(l.strip_prefix("> ").or_else(|| l.strip_prefix('>')).unwrap_or(l));
+    }
+    text
+}
+
+/// The note with the answer to the claimed request `id` in its placeholder:
+/// interim text (`last` false; the request stays open, and its time
+/// becomes `now`) or the answer.
+pub fn fill_request(doc: &str, id: &str, text: &str, last: bool, now: i64) -> Result<String, String> {
+    let open = open_requests(doc);
+    let Some(r) = open.iter().find(|r| r.id == id) else {
+        let ids: Vec<&str> = open.iter().map(|r| r.id.as_str()).collect();
+        return Err(if ids.is_empty() {
+            format!("No request \"{id}\" is waiting for a reply in this note (answered, timed out, or its placeholder was deleted); none are waiting.")
+        } else {
+            format!("No request \"{id}\" is waiting for a reply in this note. Waiting: {}.", ids.join(", "))
+        });
+    };
+    let range = reply_range(doc, &r.marker).ok_or("The placeholder disappeared")?;
+    let marker = if last { String::new() } else { request_marker(id, now) };
+    let reply = format_reply(&r.name, text, &marker);
+    Ok(format!("{}{reply}{}", &doc[..range.0], &doc[range.1..]))
+}
+
+/// The note with a timeout notice in the placeholders of `name` claimed
+/// before `cutoff`, and their ids; None when there are none.
+pub fn expire_requests(doc: &str, name: &str, cutoff: i64, minutes: u64) -> Option<(String, Vec<String>)> {
+    let mut doc = doc.to_owned();
+    let mut ids = Vec::new();
+    for r in open_requests(&doc.clone()) {
+        if r.since >= cutoff || !r.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let Some(range) = reply_range(&doc, &r.marker) else { continue };
+        let text = quote_text(&doc, range, &r.name, &r.marker);
+        let text = if text.trim() == "_…_" { String::new() } else { format!("{}\n\n", text.trim_end()) };
+        let notice = format!("{text}⚠ No reply within {minutes} minutes: delete this reply to ask again");
+        let reply = format_reply(&r.name, &notice, "");
+        doc = format!("{}{reply}{}", &doc[..range.0], &doc[range.1..]);
+        ids.push(r.id);
+    }
+    (!ids.is_empty()).then_some((doc, ids))
+}
+
+/// A short, stable fingerprint of a request's text (FNV-1a), so the
+/// memory file holds no note text.
+fn fingerprint(text: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 /// Who answers: an agent run for each request, or someone outside (the MCP
 /// channel hands requests to the agent session it serves).
 pub enum Responder {
     Agent(Agent),
-    External { asks: mpsc::UnboundedSender<Ask>, timeout: Duration },
+    External {
+        asks: mpsc::UnboundedSender<Ask>,
+        timeout: Duration,
+    },
+    /// Claim and report each request (`Report::Claimed`); someone else
+    /// fills the placeholder later, by its id (`hedgesync reply`), even
+    /// after this process is gone. Placeholders older than `timeout` (by
+    /// the time in their marker) get a timeout notice.
+    Detached {
+        timeout: Duration,
+    },
 }
 
 /// A request handed to an external responder. Send the reply into
@@ -248,6 +380,9 @@ pub struct Options {
     pub answer_existing: bool,
     /// How often the reply is updated while the answer streams.
     pub update: Duration,
+    /// Remembers which requests were already in the note, so a restart
+    /// takes those written while it was not running (and only those).
+    pub memory: Option<PathBuf>,
 }
 
 /// What happened, for the log.
@@ -263,16 +398,90 @@ pub enum Report {
         request: String,
         user: Option<String>,
     },
+    /// Claimed for someone else to answer (`Responder::Detached`).
+    Claimed {
+        id: String,
+        request: String,
+        user: Option<String>,
+    },
+    /// A claimed request got no reply in time.
+    Expired {
+        id: String,
+    },
     /// Someone deleted the reply while it was written.
     Cancelled,
     AgentError(String),
 }
 
-/// A recent insertion by someone else, in UTF-16 units of the current text.
+/// An insertion, in UTF-16 units of the current text.
 struct Span {
     start: usize,
     end: usize,
     user: Option<String>,
+}
+
+/// Who wrote which part of the note: the server's authorship at connect
+/// (logged-in accounts), then every insertion since, the newest winning.
+#[derive(Default)]
+pub struct Authorship {
+    spans: Vec<Span>,
+}
+
+const MAX_SPANS: usize = 5000;
+
+impl Authorship {
+    /// From the authorship HedgeDoc sends on (re)connect, for its text then.
+    pub fn from_info(info: &NoteInfo) -> Self {
+        let mut known: Vec<&AuthorshipSpan> = info.authorship.iter().filter(|s| s.user_id.is_some()).collect();
+        known.sort_by_key(|s| s.updated.or(s.created).unwrap_or(0));
+        let name = |id: &str| info.authors.iter().find(|a| a.user_id == id).map(|a| a.name.clone());
+        let spans = known
+            .into_iter()
+            .filter_map(|s| {
+                let user = name(s.user_id.as_deref()?).filter(|n| !n.is_empty())?;
+                Some(Span { start: s.start, end: s.end, user: Some(user) })
+            })
+            .collect();
+        Authorship { spans }
+    }
+
+    /// Moves the spans along with a change that adds no authorship (ours).
+    pub fn transform(&mut self, op: &TextOperation) {
+        for s in &mut self.spans {
+            s.start = op.transform_position(s.start, false);
+            s.end = op.transform_position(s.end, false);
+        }
+    }
+
+    /// Someone's change: what it inserts is theirs.
+    pub fn record(&mut self, user: Option<String>, op: &TextOperation) {
+        self.transform(op);
+        let mut index = 0;
+        for o in op.ops() {
+            match o {
+                hedgesync_core::operation::Op::Retain(n) => index += n,
+                hedgesync_core::operation::Op::Insert(s) => {
+                    let len = utf16_len(s);
+                    self.spans.push(Span { start: index, end: index + len, user: user.clone() });
+                    index += len;
+                }
+                hedgesync_core::operation::Op::Delete(_) => {}
+            }
+        }
+        if self.spans.len() > MAX_SPANS {
+            self.spans.drain(..self.spans.len() - MAX_SPANS);
+        }
+    }
+
+    /// Who last wrote in [start, end) (UTF-16 units).
+    pub fn author_of(&self, start: usize, end: usize) -> Option<String> {
+        self.spans.iter().rev().find(|s| s.end > start && s.start < end).and_then(|s| s.user.clone())
+    }
+
+    /// Who last wrote in the byte range [start, end) of `doc`.
+    pub fn author_in(&self, doc: &str, start: usize, end: usize) -> Option<String> {
+        self.author_of(utf16_len(&doc[..start]), utf16_len(&doc[..end]))
+    }
 }
 
 struct Answering {
@@ -298,7 +507,7 @@ pub enum Ended {
 pub struct Assistant {
     options: Options,
     ignored: HashSet<String>,
-    spans: Vec<Span>,
+    authors: Authorship,
     due: Option<Instant>,
     seq: u64,
 }
@@ -307,7 +516,7 @@ const FLUSH: Duration = Duration::from_secs(10);
 
 impl Assistant {
     pub fn new(options: Options) -> Self {
-        Assistant { options, ignored: HashSet::new(), spans: Vec::new(), due: None, seq: 0 }
+        Assistant { options, ignored: HashSet::new(), authors: Authorship::default(), due: None, seq: 0 }
     }
 
     fn trigger(&self) -> Trigger {
@@ -338,42 +547,38 @@ impl Assistant {
         self.due = Some(Instant::now() + self.options.settle);
     }
 
+    /// The fingerprints of the unanswered requests the last run left alone;
+    /// None without a memory (or on the first run).
+    fn recall(&self) -> Option<HashSet<String>> {
+        let text = std::fs::read_to_string(self.options.memory.as_ref()?).ok()?;
+        let list: Vec<String> = serde_json::from_str(&text).ok()?;
+        Some(list.into_iter().collect())
+    }
+
+    /// Saves which unanswered requests in `doc` are left alone.
+    fn remember(&self, doc: &str) {
+        let Some(path) = &self.options.memory else { return };
+        let mut list: Vec<String> = find_requests(doc, &self.trigger())
+            .into_iter()
+            .filter(|r| !r.answered && self.ignored.contains(&r.text))
+            .map(|r| fingerprint(&r.text))
+            .collect();
+        list.sort();
+        list.dedup();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, serde_json::to_string(&list).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
     /// Replaces the text, keeping the author spans in place.
     fn replace(&mut self, live: &mut AsyncSession, text: &str) -> hedgesync_core::Result<()> {
         let op = hedgesync_core::diff::diff(live.text(), text);
-        self.transform_spans(&op);
+        self.authors.transform(&op);
         live.submit(op)
-    }
-
-    fn transform_spans(&mut self, op: &TextOperation) {
-        for s in &mut self.spans {
-            s.start = op.transform_position(s.start, false);
-            s.end = op.transform_position(s.end, false);
-        }
-    }
-
-    fn on_remote(&mut self, user: Option<String>, op: &TextOperation) {
-        self.transform_spans(op);
-        let mut index = 0;
-        for o in op.ops() {
-            match o {
-                hedgesync_core::operation::Op::Retain(n) => index += n,
-                hedgesync_core::operation::Op::Insert(s) => {
-                    let len = utf16_len(s);
-                    self.spans.push(Span { start: index, end: index + len, user: user.clone() });
-                    index += len;
-                }
-                hedgesync_core::operation::Op::Delete(_) => {}
-            }
-        }
-        if self.spans.len() > 500 {
-            self.spans.drain(..self.spans.len() - 500);
-        }
-    }
-
-    /// Who last typed in [start, end) (UTF-16 units).
-    fn author_of(&self, start: usize, end: usize) -> Option<String> {
-        self.spans.iter().rev().find(|s| s.end > start && s.start < end).and_then(|s| s.user.clone())
     }
 
     /// Writes the reply; false when it is gone (someone deleted it).
@@ -404,7 +609,7 @@ impl Assistant {
         else {
             return Ok(None);
         };
-        let user = self.author_of(utf16_len(&doc[..request.start]), utf16_len(&doc[..request.end]));
+        let user = self.authors.author_in(&doc, request.start, request.end);
         if let Some(allow) = &self.options.allow {
             if !user.as_ref().is_some_and(|u| allow.contains(&u.to_lowercase())) {
                 self.ignored.insert(request.text.clone());
@@ -412,6 +617,15 @@ impl Assistant {
                 self.schedule();
                 return Ok(None);
             }
+        }
+        if let Responder::Detached { .. } = self.options.responder {
+            let id = new_id();
+            let placeholder = format_reply(&self.options.name, "_…_", &request_marker(&id, unix_now()));
+            self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
+            live.flush(FLUSH).await?;
+            report(Report::Claimed { id, request: request.text, user });
+            self.due = Some(Instant::now()); // the next one, if any
+            return Ok(None);
         }
         self.seq += 1;
         let marker = format!("<!-- hedgesync:{}:{} --> ", std::process::id(), self.seq);
@@ -441,6 +655,7 @@ impl Assistant {
                     agent.answer(&req, token, tx).await
                 })
             }
+            Responder::Detached { .. } => unreachable!("claimed above"),
             Responder::External { asks, timeout } => {
                 let (done, outcome) = tokio::sync::oneshot::channel();
                 let ask = Ask { request: req.request, user: req.user, chunks: tx, done };
@@ -481,15 +696,30 @@ impl Assistant {
         stop: CancellationToken,
         report: &mut (dyn FnMut(Report) + Send),
     ) -> hedgesync_core::Result<Ended> {
+        self.authors = Authorship::from_info(live.note_info());
+        let known = self.recall();
         if self.options.answer_existing {
             self.schedule();
         } else {
             for r in find_requests(live.text(), &self.trigger()) {
-                if !r.answered {
-                    self.ignored.insert(r.text);
+                if r.answered {
+                    continue;
+                }
+                match &known {
+                    // Written while not running: take it.
+                    Some(k) if !k.contains(&fingerprint(&r.text)) => self.schedule(),
+                    _ => {
+                        self.ignored.insert(r.text);
+                    }
                 }
             }
         }
+        self.remember(live.text());
+        let expiry = match self.options.responder {
+            Responder::Detached { timeout } => Some(timeout),
+            _ => None,
+        };
+        let mut sweep = tokio::time::interval(Duration::from_secs(30));
         let mut answering: Option<Answering> = None;
         let ended = loop {
             let due = self.due;
@@ -500,13 +730,13 @@ impl Assistant {
                             .as_ref()
                             .and_then(|id| live.users().find(|u| &u.id == id))
                             .and_then(|u| u.name.clone());
-                        self.on_remote(user, &operation);
+                        self.authors.record(user, &operation);
                         if answering.is_none() {
                             self.schedule();
                         }
                     }
                     Event::Resynced(_) => {
-                        self.spans.clear();
+                        self.authors = Authorship::from_info(live.note_info());
                         self.schedule();
                     }
                     Event::Deleted => break Ended::Deleted,
@@ -516,6 +746,7 @@ impl Assistant {
                 _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() && answering.is_none() => {
                     self.due = None;
                     answering = self.check(live, report).await?;
+                    self.remember(live.text());
                 }
                 chunk = async { answering.as_mut().unwrap().chunks.recv().await }, if answering.is_some() => {
                     let a = answering.as_mut().unwrap();
@@ -556,6 +787,18 @@ impl Assistant {
                             }
                             let _ = (a.request, a.user);
                             self.schedule(); // another request may be waiting
+                        }
+                    }
+                }
+                _ = sweep.tick(), if expiry.is_some() && live.can_edit() => {
+                    let timeout = expiry.unwrap();
+                    let cutoff = unix_now() - timeout.as_secs() as i64;
+                    let doc = live.text().to_owned();
+                    if let Some((next, ids)) = expire_requests(&doc, &self.options.name, cutoff, timeout.as_secs() / 60) {
+                        self.replace(live, &next)?;
+                        live.flush(FLUSH).await?;
+                        for id in ids {
+                            report(Report::Expired { id });
                         }
                     }
                 }
@@ -609,5 +852,34 @@ mod tests {
         assert_eq!(with_placeholder("q\nafter", 1, "P"), "q\n\nP\n\nafter");
         assert_eq!(with_placeholder("q", 1, "P"), "q\n\nP\n");
         assert_eq!(with_placeholder("q\n\nafter", 1, "P"), "q\n\nP\n\nafter");
+    }
+
+    #[test]
+    fn detached_requests() {
+        let m = request_marker("abc123", 100);
+        let doc = format!("@ai q\n\n> **ai:** {m}_…_\n\nx <!-- hedgesync:req:zz:5 --> not a quote\n\n@ai r\n\n> **ai:** {}Half\n> way", request_marker("def456", 200));
+        let open = open_requests(&doc);
+        let ids: Vec<_> = open.iter().map(|r| (r.id.as_str(), r.since, r.name.as_str())).collect();
+        assert_eq!(ids, [("abc123", 100, "ai"), ("def456", 200, "ai")]);
+
+        let interim = fill_request(&doc, "abc123", "Looking", false, 150).unwrap();
+        assert!(interim.starts_with(&format!("@ai q\n\n> **ai:** {}Looking\n\nx", request_marker("abc123", 150))));
+        let done = fill_request(&interim, "abc123", "A\nB", true, 160).unwrap();
+        assert!(done.starts_with("@ai q\n\n> **ai:** A\n> B\n\nx"));
+        assert!(fill_request(&done, "abc123", "again", true, 0).unwrap_err().contains("Waiting: def456."));
+
+        let (expired, ids) = expire_requests(&doc, "AI", 150, 60).unwrap();
+        assert_eq!(ids, ["abc123"]);
+        assert!(
+            expired.starts_with("@ai q\n\n> **ai:** ⚠ No reply within 60 minutes: delete this reply to ask again\n\nx")
+        );
+        let (expired, _) = expire_requests(&expired, "ai", 300, 60).unwrap();
+        assert!(
+            expired
+                .ends_with("> **ai:** Half\n> way\n>\n> ⚠ No reply within 60 minutes: delete this reply to ask again"),
+            "{expired}"
+        );
+        assert!(expire_requests(&expired, "ai", 300, 60).is_none());
+        assert!(find_requests(&expired, &Trigger::mention("ai")).iter().all(|r| r.answered));
     }
 }

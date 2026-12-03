@@ -153,6 +153,7 @@ impl Assistant {
                 allow: (!allow.is_empty()).then_some(allow),
                 answer_existing: self.answer_existing,
                 update: Duration::from_millis(300),
+                memory: None,
             });
             let stop = CancellationToken::new();
             let on_signal = stop.clone();
@@ -186,6 +187,7 @@ impl Assistant {
                         preview(&request),
                         user.as_deref().unwrap_or("an unknown user")
                     ),
+                    Report::Claimed { id, .. } | Report::Expired { id } => format!("request {id}"),
                     Report::Cancelled => format!("{}: the reply was deleted", ctx.paint("33", "cancelled")),
                     Report::AgentError(e) => format!("{}: {e}", ctx.paint("31", "agent error")),
                 };
