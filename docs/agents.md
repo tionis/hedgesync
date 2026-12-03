@@ -387,7 +387,9 @@ placeholder carries the request's id, so the note itself is the state.
   the text last announced, and `reply` refuses an answer while the request
   reads differently, showing what it says now (`--force` replies anyway;
   `--interim` is always allowed). Deleting the request paragraph (or the
-  mention) removes the placeholder and prints `withdrawn`; deleting the
+  mention) removes the placeholder and prints `withdrawn` once typing has
+  paused for `--hold` seconds (so selecting the whole request and typing a
+  new one is an `update`, not a new request); deleting the
   placeholder makes `reply` say the request no longer waits.
 - **Untrusted text.** Each event is one line. Text from the note and user
   names are always a quoted JSON string after the fields hedgesync sets,

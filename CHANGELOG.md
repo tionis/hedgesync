@@ -33,7 +33,8 @@
 - Requests edited after they were taken are followed: `requests` prints an
   `update` line, the channel pushes another event for the same
   `request_id`, and the assistant starts its agent over with the new text.
-  A request deleted while it waits loses its placeholder (`withdrawn`).
+  A request deleted while it waits loses its placeholder (`withdrawn`),
+  after a `--hold` pause, so retyping a request from scratch is an update.
   `reply` refuses an answer while the request reads differently from what
   was last announced, and shows its current text (`--force` overrides).
 

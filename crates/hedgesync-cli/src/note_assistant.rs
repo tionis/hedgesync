@@ -758,6 +758,18 @@ impl Assistant {
         false
     }
 
+    /// Whether a request that lost its text (or mention) counts as
+    /// withdrawn: only after a --hold pause, since replacing a request's
+    /// whole text deletes it first. Else when to look again.
+    fn withdrawal_due(&mut self) -> bool {
+        let at = self.changed + self.options.hold.max(self.options.settle);
+        if Instant::now() >= at {
+            return true;
+        }
+        self.check_at(at);
+        false
+    }
+
     /// The fingerprints of the unanswered requests the last run left alone;
     /// None without a memory (or on the first run).
     fn recall(&self) -> Option<HashSet<String>> {
@@ -820,9 +832,7 @@ impl Assistant {
             let doc = live.text().to_owned();
             match request_above(&doc, &r.marker).filter(|b| trigger.takes(&b.text)) {
                 None => {
-                    let pause = Instant::now().duration_since(self.changed);
-                    if pause < self.options.settle {
-                        self.check_at(self.changed + self.options.settle);
+                    if !self.withdrawal_due() {
                         continue;
                     }
                     if let Some(next) = without_reply(&doc, &r.marker) {
@@ -920,8 +930,7 @@ impl Assistant {
         }
         match request_above(&doc, &marker).filter(|b| self.trigger().takes(&b.text)) {
             None => {
-                if Instant::now().duration_since(self.changed) < self.options.settle {
-                    self.check_at(self.changed + self.options.settle);
+                if !self.withdrawal_due() {
                     return Ok(());
                 }
                 let gone = a.take().unwrap();

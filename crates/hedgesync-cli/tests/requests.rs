@@ -51,7 +51,8 @@ fn hedgesync(dir: &Path) -> Command {
 
 fn watch(dir: &Path, url: &str, args: &[&str]) -> Watcher {
     let mut child = hedgesync(dir)
-        .args(["requests", url, "--settle", "0.2", "--hold", "0.5"])
+        .args(["requests", url, "--settle", "0.2"])
+        .args(if args.contains(&"--hold") { &[][..] } else { &["--hold", "0.5"][..] })
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -381,4 +382,32 @@ fn debug_says_why_and_a_blurred_cursor_does_not_count_as_gone() {
     let taken = debug().into_iter().find(|l| l.starts_with("debug: taken")).unwrap();
     assert!(taken.contains("no cursor") && taken.ends_with("(hold expired)"), "{taken}");
     assert!(!w.lines().iter().any(|l| l.contains("debug")), "stdout stays events: {:?}", w.lines());
+}
+
+#[test]
+fn replacing_the_whole_request_is_an_update_not_a_new_request() {
+    let server = TestServer::start();
+    server.add_note("r", "# Notes\n\n");
+    let url = format!("{}/r", server.url());
+    let dir = scratch("replace");
+    let w = watch(&dir, &url, &["--hold", "3"]);
+    w.wait_line("ready ", 1);
+    let mut alice = Author::join(&server, "r");
+    alice.type_at_end("@claude first question.");
+    alice.cursor_to_top();
+    let line = w.wait_line("request ", 1);
+    let id = field(&line, "id").to_owned();
+    // Select all of it and type anew: for a moment there is no mention.
+    alice.pump();
+    let cleared = alice.live.text().replace("@claude first question.", "Ple");
+    alice.set(&cleared);
+    std::thread::sleep(Duration::from_millis(1000));
+    alice.pump();
+    let retyped = alice.live.text().replace("Ple", "Please answer this instead, @claude.");
+    alice.set(&retyped);
+    let update = w.wait_line("update ", 1);
+    assert!(update.starts_with(&format!("update id={id} ")), "{update}");
+    assert!(update.ends_with(r#"text="Please answer this instead, @claude.""#), "{update}");
+    assert!(!w.lines().iter().any(|l| l.starts_with("withdrawn ")), "{:?}", w.lines());
+    assert_eq!(w.lines().iter().filter(|l| l.starts_with("request ")).count(), 1, "{:?}", w.lines());
 }
