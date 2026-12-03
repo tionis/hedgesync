@@ -27,7 +27,12 @@ answered when a reply quote follows it: delete the reply to ask again.
 Requests already in the note at start are left alone (--answer-existing).
 With --questions (or --match <regex>), paragraphs ending in a question mark
 are requests too, no mention needed; headings, quotes and code never are.
-A longer --settle (e.g. 5) gives you time to keep writing.
+A request counts as written when typing pauses for --settle seconds (2) and
+your cursor has left it; while your cursor is still in it, the pause must
+be --hold seconds (15). Without cursor information (e.g. edits through the
+API), --hold applies until it ends like a sentence (. ? ! : ...). Edit a
+request while it is answered and the agent starts over; delete it and the
+reply goes too.
 
 PROJECT CONTEXT:
   --instructions <file>   Your rules for the agent, added to its system prompt
@@ -78,6 +83,11 @@ pub struct Assistant {
     /// Pause in typing, in seconds, before a request is taken (default 2)
     #[arg(long, value_name = "SECONDS")]
     settle: Option<f64>,
+    /// Pause in typing, in seconds, needed while a request may be
+    /// unfinished: its author's cursor is still in it, or (without cursor)
+    /// it does not end like a sentence (default 15)
+    #[arg(long, value_name = "SECONDS")]
+    hold: Option<f64>,
     /// Also answer requests already in the note
     #[arg(long)]
     answer_existing: bool,
@@ -130,6 +140,7 @@ impl Assistant {
         }
         let allow: Vec<String> = self.allow.iter().map(|a| a.to_lowercase()).collect();
         let settle = seconds(self.settle, 2.0, "--settle")?;
+        let hold = seconds(self.hold, 15.0, "--hold")?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -150,6 +161,7 @@ impl Assistant {
                 responder: Responder::Agent(choice.agent),
                 url: note.url(),
                 settle,
+                hold,
                 allow: (!allow.is_empty()).then_some(allow),
                 answer_existing: self.answer_existing,
                 update: Duration::from_millis(300),
@@ -187,6 +199,14 @@ impl Assistant {
                         preview(&request),
                         user.as_deref().unwrap_or("an unknown user")
                     ),
+                    Report::Updated { request, .. } => {
+                        format!(
+                            "{} {} (the request changed: asking again)",
+                            ctx.paint("36", "updated"),
+                            preview(&request)
+                        )
+                    }
+                    Report::Withdrawn { .. } => format!("{}: the request was deleted", ctx.paint("33", "withdrawn")),
                     Report::Claimed { id, .. } | Report::Expired { id } => format!("request {id}"),
                     Report::Cancelled => format!("{}: the reply was deleted", ctx.paint("33", "cancelled")),
                     Report::AgentError(e) => format!("{}: {e}", ctx.paint("31", "agent error")),

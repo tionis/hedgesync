@@ -236,10 +236,17 @@ fn channel_pushes_requests_and_replies_fill_them_in() {
         assert!(Instant::now() < deadline, "interim reply not shown: {:?}", server.text("meet"));
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Edited while the agent works: the session hears of it.
+    let now = server.text("meet").unwrap();
+    server.edit("meet", &now.replace("What is due, @claude?", "What is due, @claude? And by whom?"));
+    let event = mcp.wait_notification("notifications/claude/channel");
+    let content = event["params"]["content"].as_str().unwrap();
+    assert!(content.starts_with("What is due, @claude? And by whom?\n\n(Request r1 "), "{event}");
+    assert!(content.contains("was edited"), "{event}");
     let (text, _, error) = mcp.call("reply", json!({ "request_id": "r1", "text": "The report, by Friday." }));
     assert!(!error, "{text}");
     let deadline = Instant::now() + Duration::from_secs(10);
-    let want = "# Meeting\n\n@claude an old request\n\nWhat is due, @claude?\n\n> **claude:** The report, by Friday.\n\nNext item.";
+    let want = "# Meeting\n\n@claude an old request\n\nWhat is due, @claude? And by whom?\n\n> **claude:** The report, by Friday.\n\nNext item.";
     while server.text("meet").unwrap() != want {
         assert!(Instant::now() < deadline, "reply not written: {:?}", server.text("meet"));
         std::thread::sleep(Duration::from_millis(50));

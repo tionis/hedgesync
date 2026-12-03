@@ -301,6 +301,10 @@ it and pushes it to the session as
 `<channel source="hedgesync" note="…" request_id="r1" from="Alice">`. The
 agent works with its usual tools and memory, then calls `reply` with the
 `request_id`: the answer replaces the placeholder (`> **claude:** …`).
+While the author's cursor is still in the paragraph, the pause must be 15 s
+(`--hold`), so half-written requests are not sent; edits after that arrive
+as another event for the same `request_id`, and deleting the request
+withdraws it (see the monitor section below for the exact rules).
 The answer appears at once, not streamed, since the agent sends it whole;
 for longer work it can first reply with `final: false` to show interim
 text (what it is doing, partial results), which the final reply replaces. Like
@@ -347,6 +351,8 @@ claims each with a placeholder quote and prints one line:
 ```text
 ready note=https://md.example.com/meeting name=claude waiting=-
 request id=k3x9q2 note=https://md.example.com/meeting from="Alice" text="@claude when is the deadline?"
+update id=k3x9q2 note=https://md.example.com/meeting from="Alice" text="@claude when is the deadline, and who presents?"
+withdrawn id=k3x9q2 note=https://md.example.com/meeting
 expired id=k3x9q2 note=https://md.example.com/meeting
 stopped note=https://md.example.com/meeting reason="the note was deleted"
 ```
@@ -356,6 +362,22 @@ stopped note=https://md.example.com/meeting reason="the note was deleted"
 request open), from any process, also after `requests` stopped: the
 placeholder carries the request's id, so the note itself is the state.
 
+- **Half-written requests.** A request is taken when typing pauses for
+  `--settle` seconds (2) *and* its author's cursor has left the paragraph
+  (they moved on, switched windows or left the note). While the cursor is
+  still in it, the pause must be `--hold` seconds (15), so a pause in the
+  middle of a sentence does not send half a question. Without cursor
+  information (an author hedgesync cannot match to a connection, edits
+  through the API), `--hold` applies until the paragraph ends like a
+  sentence (`.`, `?`, `!`, `:`, a closing bracket or quote).
+- **Edits after the claim.** If the request is edited after it was printed,
+  an `update` line with the same id brings the whole new text once typing
+  settles again (the same rules). The placeholder carries a fingerprint of
+  the text last announced, and `reply` refuses an answer while the request
+  reads differently, showing what it says now (`--force` replies anyway;
+  `--interim` is always allowed). Deleting the request paragraph (or the
+  mention) removes the placeholder and prints `withdrawn`; deleting the
+  placeholder makes `reply` say the request no longer waits.
 - **Untrusted text.** Each event is one line. Text from the note and user
   names are always a quoted JSON string after the fields hedgesync sets,
   with line breaks, Unicode line separators, bidirectional and zero-width

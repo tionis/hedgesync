@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::context::Context;
-use crate::note_assistant::{Ask, Assistant, Options, Responder};
+use crate::note_assistant::{Ask, Assistant, Options, Report, Responder};
 
 /// The notification method of Claude Code channels.
 pub const METHOD: &str = "notifications/claude/channel";
@@ -46,9 +46,12 @@ pub struct ChannelOptions {
     /// Also paragraphs matching this.
     pub pattern: Option<regex::Regex>,
     pub settle: Duration,
+    pub hold: Duration,
 }
 
 struct Pending {
+    /// `Ask::key`: the placeholder's marker.
+    key: String,
     note: String,
     request: String,
     chunks: mpsc::UnboundedSender<String>,
@@ -73,9 +76,22 @@ pub struct ChannelInfo {
 impl Replies {
     fn add(&self, note: &str, ask: Ask) -> String {
         let id = format!("r{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
-        let pending = Pending { note: note.to_owned(), request: ask.request, chunks: ask.chunks, done: ask.done };
+        let pending =
+            Pending { key: ask.key, note: note.to_owned(), request: ask.request, chunks: ask.chunks, done: ask.done };
         self.pending.lock().unwrap().insert(id.clone(), pending);
         id
+    }
+
+    /// The id of the request with this key.
+    fn id_of(&self, key: &str) -> Option<String> {
+        self.pending.lock().unwrap().iter().find(|(_, p)| p.key == key).map(|(id, _)| id.clone())
+    }
+
+    /// Forgets the request with this key (deleted from the note); its id.
+    fn withdraw(&self, key: &str) -> Option<String> {
+        let id = self.id_of(key)?;
+        self.pending.lock().unwrap().remove(&id);
+        Some(id)
     }
 
     /// Answers a request: its placeholder in the note becomes `text`. Not
@@ -197,12 +213,40 @@ async fn watch(
         responder: Responder::External { asks, timeout: REPLY_TIMEOUT },
         url: url.clone(),
         settle: options.settle,
+        hold: options.hold,
         allow: options.allow.clone(),
         answer_existing: false,
         update: Duration::from_millis(300),
         memory: None,
     });
-    let ended = runner.run(&mut live, stop.clone(), &mut |_| {}).await;
+    // Edits to a request after it was pushed reach the session too.
+    let mut follow = {
+        let (replies, peer, url) = (replies.clone(), peer.clone(), url.clone());
+        move |r: Report| {
+            let content = match r {
+                Report::Updated { key, request, user } => replies.id_of(&key).map(|id| {
+                    let by = user.map(|u| format!(" by {u}")).unwrap_or_default();
+                    (
+                        id.clone(),
+                        format!(
+                            "{request}\n\n(Request {id} in {url} was edited{by} and now reads as above. Answer this version with the reply tool, request_id \"{id}\".)"
+                        ),
+                    )
+                }),
+                Report::Withdrawn { key } => replies.withdraw(&key).map(|id| {
+                    (id.clone(), format!("Request {id} in {url} was deleted by its author: stop working on it, no reply needed."))
+                }),
+                _ => None,
+            };
+            if let Some((id, content)) = content {
+                let (peer, url) = (peer.clone(), url.clone());
+                tokio::spawn(async move {
+                    notify(&peer, json!({ "content": content, "meta": { "note": url, "request_id": id } })).await
+                });
+            }
+        }
+    };
+    let ended = runner.run(&mut live, stop.clone(), &mut follow).await;
     let _ = live.flush(Duration::from_secs(5)).await;
     live.stop();
     forward.abort();
@@ -231,7 +275,8 @@ mod tests {
         let replies = Replies::default();
         let (chunks, mut got) = mpsc::unbounded_channel();
         let (done, outcome) = oneshot::channel();
-        let id = replies.add("u", Ask { request: "q".into(), user: None, chunks, done });
+        let id = replies.add("u", Ask { key: "k".into(), request: "q".into(), user: None, chunks, done });
+        assert_eq!(replies.id_of("k").as_deref(), Some("r1"));
         assert!(replies.reply("r9", "x", true).unwrap_err().contains("Waiting: r1."));
         assert!(replies.reply(&id, "working on it", false).unwrap().contains("interim"));
         assert_eq!(replies.reply(&id, "answer", true).unwrap(), "Replied in u below \"q\".");

@@ -129,6 +129,11 @@ pub struct Mcp {
     /// (default 2)
     #[arg(long, value_name = "SECONDS", requires = "channel")]
     settle: Option<f64>,
+    /// With --channel: pause in typing, in seconds, needed while a request
+    /// may be unfinished: its author's cursor is still in it, or (without
+    /// cursor) it does not end like a sentence (default 15)
+    #[arg(long, value_name = "SECONDS", requires = "channel")]
+    hold: Option<f64>,
 }
 
 impl Mcp {
@@ -213,6 +218,7 @@ impl Mcp {
             allow: (!allow.is_empty()).then_some(allow),
             pattern,
             settle: seconds(self.settle, 2.0, "--settle")?,
+            hold: seconds(self.hold, 15.0, "--hold")?,
         })
     }
 

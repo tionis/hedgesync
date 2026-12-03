@@ -21,6 +21,17 @@
   text cannot end a line or forge a field.
 - The assistant and the channel know who wrote requests from before they
   started (HedgeDoc's authorship), so `--allow` accepts those too.
+- Half-written requests are no longer taken: besides the pause in typing
+  (`--settle`), the author's cursor must have left the paragraph; while it
+  is still there, a longer pause is needed (`--hold`, 15 s; without cursor
+  information, until the paragraph ends like a sentence). For `assistant`,
+  `requests` and `mcp --channel`.
+- Requests edited after they were taken are followed: `requests` prints an
+  `update` line, the channel pushes another event for the same
+  `request_id`, and the assistant starts its agent over with the new text.
+  A request deleted while it waits loses its placeholder (`withdrawn`).
+  `reply` refuses an answer while the request reads differently from what
+  was last announced, and shows its current text (`--force` overrides).
 
 ### Fixed
 

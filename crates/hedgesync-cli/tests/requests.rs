@@ -51,7 +51,7 @@ fn hedgesync(dir: &Path) -> Command {
 
 fn watch(dir: &Path, url: &str, args: &[&str]) -> Watcher {
     let mut child = hedgesync(dir)
-        .args(["requests", url, "--settle", "0.2"])
+        .args(["requests", url, "--settle", "0.2", "--hold", "0.5"])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -210,4 +210,121 @@ fn watch_match_prints_each_new_match_once() {
     assert!(m.ends_with(r#"text="- [x] open \"now\"" context="- [x] old\n- [x] open \"now\"\n- [ ] more""#), "{m}");
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(w.lines().len(), 3, "{:?}", w.lines());
+}
+
+/// An author typing in the note through a real session, with a cursor.
+struct Author {
+    live: hedgesync_core::blocking::LiveSession,
+}
+
+impl Author {
+    fn join(server: &TestServer, note: &str) -> Author {
+        let client = hedgesync_core::blocking::Client::new(hedgesync_core::ClientConfig::new(server.url())).unwrap();
+        Author { live: client.open(note).unwrap() }
+    }
+
+    /// Types `text` at the end of the note, the cursor after it.
+    fn type_at_end(&mut self, text: &str) {
+        let next = format!("{}{text}", self.live.text());
+        self.live.set_text(&next).unwrap();
+        self.live.flush(Duration::from_secs(5)).unwrap();
+        self.cursor_at_end();
+    }
+
+    fn cursor_at_end(&mut self) {
+        let c = hedgesync_core::Cursor::from_offset(self.live.text(), self.live.text().len());
+        self.live.set_cursor(Some(c)).unwrap();
+        self.pump();
+    }
+
+    fn cursor_to_top(&mut self) {
+        self.live.set_cursor(Some(hedgesync_core::Cursor { line: 0, ch: 0 })).unwrap();
+        self.pump();
+    }
+
+    fn set(&mut self, text: &str) {
+        self.pump();
+        self.live.set_text(text).unwrap();
+        self.live.flush(Duration::from_secs(5)).unwrap();
+    }
+
+    fn pump(&mut self) {
+        while let Ok(Some(_)) = self.live.next_event(Some(Instant::now() + Duration::from_millis(50))) {}
+    }
+}
+
+#[test]
+fn typing_waits_for_the_author_and_edits_are_followed() {
+    let server = TestServer::start();
+    server.add_note("t", "# Notes\n\n");
+    let url = format!("{}/t", server.url());
+    let dir = scratch("typing");
+    let mut child = hedgesync(&dir)
+        .args(["requests", &url, "--settle", "0.3", "--hold", "4"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let into = lines.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
+            eprintln!("stdout: {line}");
+            into.lock().unwrap().push(line);
+        }
+    });
+    let w = Watcher { child, lines };
+    w.wait_line("ready ", 1);
+    let mut alice = Author::join(&server, "t");
+
+    // Half a request, a pause longer than --settle, cursor still there.
+    alice.type_at_end("@claude Please r");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!w.lines().iter().any(|l| l.starts_with("request ")), "{:?}", w.lines());
+    assert!(!server.text("t").unwrap().contains("hedgesync:"));
+    // Finished, but the cursor stays: still waiting (for --hold).
+    alice.type_at_end("un ls and report the result.");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(!w.lines().iter().any(|l| l.starts_with("request ")), "{:?}", w.lines());
+    // The cursor leaves: taken, with the whole text.
+    let left = Instant::now();
+    alice.cursor_to_top();
+    let line = w.wait_line("request ", 1);
+    assert!(left.elapsed() < Duration::from_secs(3), "took {:?}", left.elapsed());
+    assert!(line.ends_with(r#"text="@claude Please run ls and report the result.""#), "{line}");
+    assert!(line.contains(r#"from="Guest "#), "{line}");
+    let id = field(&line, "id").to_owned();
+
+    // Edited after the claim: reply refuses until it is announced, then
+    // an update line comes.
+    alice.pump();
+    let edited = alice.live.text().replace("the result.", "the result, and pwd.");
+    alice.set(&edited);
+    let out = reply(&dir, &url, &[&id, "early"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("was edited after it was announced") && err.contains("and pwd."), "{err}");
+    let update = w.wait_line("update ", 1);
+    assert!(update.starts_with(&format!("update id={id} ")), "{update}");
+    assert!(update.ends_with(r#"text="@claude Please run ls and report the result, and pwd.""#), "{update}");
+    let out = reply(&dir, &url, &[&id, "Done."]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(server.text("t").unwrap().ends_with("and pwd.\n\n> **claude:** Done.\n"), "{:?}", server.text("t"));
+
+    // Deleted while waiting for a reply: withdrawn, placeholder removed.
+    alice.pump();
+    let more = format!("{}\n@claude second?", alice.live.text());
+    alice.set(&more);
+    alice.cursor_to_top();
+    let second = w.wait_line("request ", 2);
+    let id2 = field(&second, "id").to_owned();
+    alice.pump();
+    let gone = alice.live.text().replace("@claude second?", "");
+    alice.set(&gone);
+    let withdrawn = w.wait_line("withdrawn ", 1);
+    assert_eq!(withdrawn, format!("withdrawn id={id2} note={url}"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!server.text("t").unwrap().contains("hedgesync:"), "{:?}", server.text("t"));
 }

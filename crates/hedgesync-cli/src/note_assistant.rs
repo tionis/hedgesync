@@ -215,10 +215,69 @@ pub fn with_placeholder(doc: &str, request_end: usize, placeholder: &str) -> Str
 }
 
 /// The marker of a request claimed for someone else to answer, in its
-/// placeholder: `<!-- hedgesync:req:<id>:<unix seconds> --> `. The time is
-/// when it was claimed, or last given interim text.
-pub fn request_marker(id: &str, since: i64) -> String {
-    format!("<!-- hedgesync:req:{id}:{since} --> ")
+/// placeholder: `<!-- hedgesync:req:<id>:<unix seconds>:<fingerprint> --> `.
+/// The time is when it was claimed, or last given interim text; the
+/// fingerprint is of the request's text as last announced.
+pub fn request_marker(id: &str, since: i64, fp: &str) -> String {
+    format!("<!-- hedgesync:req:{id}:{since}:{fp} --> ")
+}
+
+/// The short fingerprint of a request's text in its marker.
+pub fn text_fp(text: &str) -> String {
+    fingerprint(text.trim())[..8].to_owned()
+}
+
+/// Whether a paragraph looks finished: it ends like a sentence (or a
+/// closing bracket, quote, emphasis or code).
+pub fn looks_finished(text: &str) -> bool {
+    text.trim_end().chars().next_back().is_some_and(|c| {
+        matches!(
+            c,
+            '.' | '?'
+                | '!'
+                | '？'
+                | '！'
+                | '。'
+                | '…'
+                | ':'
+                | ')'
+                | ']'
+                | '"'
+                | '”'
+                | '\''
+                | '’'
+                | '»'
+                | '*'
+                | '_'
+                | '`'
+        )
+    })
+}
+
+/// The request paragraph right above the reply quote with `marker`: its
+/// text and byte range. None when the quote is gone or nothing is above it.
+pub fn request_above(doc: &str, marker: &str) -> Option<Block> {
+    let (quote, _) = reply_range(doc, marker)?;
+    let b = blocks(doc).into_iter().rev().find(|b| b.start < quote)?;
+    let end = b.end.min(quote);
+    let text = doc[b.start..end].trim_end();
+    if text.is_empty() || !doc[b.start + text.len()..quote].trim().is_empty() {
+        return None;
+    }
+    Some(Block { text: text.to_owned(), start: b.start, end: b.start + text.len() })
+}
+
+/// The note without the reply quote with `marker` (and the blank line
+/// that set it apart).
+pub fn without_reply(doc: &str, marker: &str) -> Option<String> {
+    let (s, e) = reply_range(doc, marker)?;
+    let before = doc[..s].trim_end_matches('\n');
+    let after = doc[e..].trim_start_matches('\n');
+    Some(match (before.is_empty(), after.is_empty()) {
+        (true, _) => after.to_owned(),
+        (false, true) => format!("{before}\n"),
+        (false, false) => format!("{before}\n\n{after}"),
+    })
 }
 
 const REQUEST_MARK: &str = "<!-- hedgesync:req:";
@@ -228,6 +287,9 @@ const REQUEST_MARK: &str = "<!-- hedgesync:req:";
 pub struct OpenRequest {
     pub id: String,
     pub since: i64,
+    /// Of the request text as last announced (None: placeholders from
+    /// before 3.3).
+    pub fp: Option<String>,
     /// The reply quote's label.
     pub name: String,
     pub marker: String,
@@ -252,7 +314,8 @@ pub fn open_requests(doc: &str) -> Vec<OpenRequest> {
     for (at, _) in doc.match_indices(REQUEST_MARK) {
         let rest = &doc[at + REQUEST_MARK.len()..];
         let Some(close) = rest.find(" --> ") else { continue };
-        let Some((id, since)) = rest[..close].split_once(':') else { continue };
+        let mut parts = rest[..close].split(':');
+        let (Some(id), Some(since), fp) = (parts.next(), parts.next(), parts.next()) else { continue };
         let Ok(since) = since.parse::<i64>() else { continue };
         if !valid_id(id) {
             continue;
@@ -261,7 +324,9 @@ pub fn open_requests(doc: &str) -> Vec<OpenRequest> {
         let line_start = doc[..at].rfind('\n').map_or(0, |i| i + 1);
         let head = &doc[line_start..at];
         let Some(name) = head.strip_prefix("> **").and_then(|h| h.strip_suffix(":** ")) else { continue };
-        out.push(OpenRequest { id: id.to_owned(), since, name: name.to_owned(), marker: request_marker(id, since) });
+        let marker = doc[at..at + REQUEST_MARK.len() + close + " --> ".len()].to_owned();
+        let fp = fp.filter(|f| f.chars().all(|c| c.is_ascii_hexdigit())).map(str::to_owned);
+        out.push(OpenRequest { id: id.to_owned(), since, fp, name: name.to_owned(), marker });
     }
     out
 }
@@ -283,8 +348,10 @@ fn quote_text(doc: &str, (start, end): (usize, usize), name: &str, marker: &str)
 
 /// The note with the answer to the claimed request `id` in its placeholder:
 /// interim text (`last` false; the request stays open, and its time
-/// becomes `now`) or the answer.
-pub fn fill_request(doc: &str, id: &str, text: &str, last: bool, now: i64) -> Result<String, String> {
+/// becomes `now`) or the answer. An answer is refused (unless `force`)
+/// when the request's text changed since it was last announced: whoever
+/// answers has not seen what it asks now.
+pub fn fill_request(doc: &str, id: &str, text: &str, last: bool, now: i64, force: bool) -> Result<String, String> {
     let open = open_requests(doc);
     let Some(r) = open.iter().find(|r| r.id == id) else {
         let ids: Vec<&str> = open.iter().map(|r| r.id.as_str()).collect();
@@ -295,7 +362,18 @@ pub fn fill_request(doc: &str, id: &str, text: &str, last: bool, now: i64) -> Re
         });
     };
     let range = reply_range(doc, &r.marker).ok_or("The placeholder disappeared")?;
-    let marker = if last { String::new() } else { request_marker(id, now) };
+    let above = request_above(doc, &r.marker);
+    if let (true, false, Some(fp)) = (last, force, &r.fp) {
+        let current = above.as_ref().map(|b| b.text.as_str()).unwrap_or("");
+        if &text_fp(current) != fp {
+            return Err(format!(
+                "Request \"{id}\" was edited after it was announced; it now reads: {}\nAnswer what it asks now (an `update` line follows once typing pauses), or pass --force to reply anyway.",
+                crate::event_line::quote(current)
+            ));
+        }
+    }
+    let fp = r.fp.clone().unwrap_or_else(|| text_fp(above.as_ref().map(|b| b.text.as_str()).unwrap_or("")));
+    let marker = if last { String::new() } else { request_marker(id, now, &fp) };
     let reply = format_reply(&r.name, text, &marker);
     Ok(format!("{}{reply}{}", &doc[..range.0], &doc[range.1..]))
 }
@@ -356,6 +434,8 @@ pub enum Responder {
 /// `chunks` (each chunk replaces the last: interim text, then the answer),
 /// then the outcome into `done`.
 pub struct Ask {
+    /// Names the request in `Report::Updated` and `Report::Withdrawn`.
+    pub key: String,
     pub request: String,
     pub user: Option<String>,
     pub chunks: mpsc::UnboundedSender<String>,
@@ -374,6 +454,9 @@ pub struct Options {
     pub url: String,
     /// Typing must pause this long before a request is taken.
     pub settle: Duration,
+    /// ... and this long while it may not be finished: its author's cursor
+    /// is still in it, or (without cursor) it does not end like a sentence.
+    pub hold: Duration,
     /// Who may ask (lower-case display names); None: everyone who can edit.
     pub allow: Option<Vec<String>>,
     /// Also answer requests already in the note at start.
@@ -407,6 +490,18 @@ pub enum Report {
     /// A claimed request got no reply in time.
     Expired {
         id: String,
+    },
+    /// A claimed request's text changed (and settled again). `key`: the id
+    /// (`Claimed`) or `Ask::key`.
+    Updated {
+        key: String,
+        request: String,
+        user: Option<String>,
+    },
+    /// A claimed request was deleted, or no longer is one: its
+    /// placeholder was removed.
+    Withdrawn {
+        key: String,
     },
     /// Someone deleted the reply while it was written.
     Cancelled,
@@ -509,14 +604,34 @@ pub struct Assistant {
     ignored: HashSet<String>,
     authors: Authorship,
     due: Option<Instant>,
+    /// When someone last changed the note.
+    changed: Instant,
+    /// A request waits for its author to finish: cursor moves matter.
+    holding: bool,
     seq: u64,
 }
 
 const FLUSH: Duration = Duration::from_secs(10);
 
+/// Where the author's cursor is, relative to a paragraph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CursorAt {
+    Inside,
+    Elsewhere,
+    Unknown,
+}
+
 impl Assistant {
     pub fn new(options: Options) -> Self {
-        Assistant { options, ignored: HashSet::new(), authors: Authorship::default(), due: None, seq: 0 }
+        Assistant {
+            options,
+            ignored: HashSet::new(),
+            authors: Authorship::default(),
+            due: None,
+            changed: Instant::now(),
+            holding: false,
+            seq: 0,
+        }
     }
 
     fn trigger(&self) -> Trigger {
@@ -545,6 +660,57 @@ impl Assistant {
 
     fn schedule(&mut self) {
         self.due = Some(Instant::now() + self.options.settle);
+    }
+
+    /// Checks again at `at`, unless an earlier check is due.
+    fn check_at(&mut self, at: Instant) {
+        self.due = Some(self.due.map_or(at, |d| d.min(at)));
+    }
+
+    /// Where the author of `block` has their cursor.
+    fn cursor_at(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> CursorAt {
+        let Some(author) = author else { return CursorAt::Unknown };
+        let own = live.own_user().map(|u| u.id.clone());
+        let theirs: Vec<_> = live
+            .users()
+            .filter(|u| Some(&u.id) != own.as_ref())
+            .filter(|u| u.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(author)))
+            .collect();
+        let first = doc[..block.start].matches('\n').count() as u32;
+        let last = first + block.text.matches('\n').count() as u32;
+        // The empty line right below counts: a single Enter continues it.
+        let below_empty = doc[block.end..].strip_prefix('\n').is_some_and(|r| r.starts_with('\n') || r.is_empty());
+        let inside = theirs
+            .iter()
+            .filter_map(|u| u.cursor)
+            .any(|c| (first..=last).contains(&c.line) || (c.line == last + 1 && below_empty));
+        if inside {
+            CursorAt::Inside
+        } else {
+            CursorAt::Elsewhere
+        }
+    }
+
+    /// How long typing must have paused before `block` counts as written.
+    fn pause_needed(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> Duration {
+        let hold = self.options.hold.max(self.options.settle);
+        match self.cursor_at(live, doc, block, author) {
+            CursorAt::Inside => hold,
+            CursorAt::Elsewhere => self.options.settle,
+            CursorAt::Unknown if looks_finished(&block.text) => self.options.settle,
+            CursorAt::Unknown => hold,
+        }
+    }
+
+    /// Whether `block` is written: else when to look again.
+    fn ready(&mut self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> bool {
+        let at = self.changed + self.pause_needed(live, doc, block, author);
+        if Instant::now() >= at {
+            return true;
+        }
+        self.holding = true;
+        self.check_at(at);
+        false
     }
 
     /// The fingerprints of the unanswered requests the last run left alone;
@@ -594,50 +760,54 @@ impl Assistant {
         true
     }
 
-    /// Takes the next request, if any: claims it and starts the agent.
-    async fn check(
+    /// Requests claimed for someone else (`Responder::Detached`) whose text
+    /// changed get announced again; those deleted lose their placeholder.
+    async fn follow_claims(
         &mut self,
         live: &mut AsyncSession,
         report: &mut (dyn FnMut(Report) + Send),
-    ) -> hedgesync_core::Result<Option<Answering>> {
-        if !live.can_edit() {
-            return Ok(None);
-        }
-        let doc = live.text().to_owned();
-        let Some(request) =
-            find_requests(&doc, &self.trigger()).into_iter().find(|r| !r.answered && !self.ignored.contains(&r.text))
-        else {
-            return Ok(None);
-        };
-        let user = self.authors.author_in(&doc, request.start, request.end);
-        if let Some(allow) = &self.options.allow {
-            if !user.as_ref().is_some_and(|u| allow.contains(&u.to_lowercase())) {
-                self.ignored.insert(request.text.clone());
-                report(Report::Refused { request: request.text, user });
-                self.schedule();
-                return Ok(None);
+    ) -> hedgesync_core::Result<()> {
+        let trigger = self.trigger();
+        for r in open_requests(live.text()) {
+            if !r.name.eq_ignore_ascii_case(&self.options.name) {
+                continue;
+            }
+            let doc = live.text().to_owned();
+            match request_above(&doc, &r.marker).filter(|b| trigger.takes(&b.text)) {
+                None => {
+                    let pause = Instant::now().duration_since(self.changed);
+                    if pause < self.options.settle {
+                        self.check_at(self.changed + self.options.settle);
+                        continue;
+                    }
+                    if let Some(next) = without_reply(&doc, &r.marker) {
+                        self.replace(live, &next)?;
+                        live.flush(FLUSH).await?;
+                        report(Report::Withdrawn { key: r.id });
+                    }
+                }
+                Some(b) if r.fp.as_deref().is_some_and(|fp| fp != text_fp(&b.text)) => {
+                    let user = self.authors.author_in(&doc, b.start, b.end);
+                    if !self.ready(live, &doc, &b, user.as_deref()) {
+                        continue;
+                    }
+                    let marker = request_marker(&r.id, r.since, &text_fp(&b.text));
+                    self.replace(live, &doc.replacen(&r.marker, &marker, 1))?;
+                    live.flush(FLUSH).await?;
+                    report(Report::Updated { key: r.id, request: b.text, user });
+                }
+                Some(_) => {}
             }
         }
-        if let Responder::Detached { .. } = self.options.responder {
-            let id = new_id();
-            let placeholder = format_reply(&self.options.name, "_…_", &request_marker(&id, unix_now()));
-            self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
-            live.flush(FLUSH).await?;
-            report(Report::Claimed { id, request: request.text, user });
-            self.due = Some(Instant::now()); // the next one, if any
-            return Ok(None);
-        }
-        self.seq += 1;
-        let marker = format!("<!-- hedgesync:{}:{} --> ", std::process::id(), self.seq);
-        let placeholder = format_reply(&self.options.name, "_…_", &marker);
-        self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
-        live.flush(FLUSH).await?;
-        report(Report::Asked { request: request.text.clone(), user: user.clone() });
+        Ok(())
+    }
 
+    /// Starts the agent (or asks outside) for a claimed request.
+    fn start(&mut self, live: &AsyncSession, marker: String, request: String, user: Option<String>) -> Answering {
         let mut req = AgentRequest {
             note: live.text().to_owned(),
             url: self.options.url.clone(),
-            request: request.text.clone(),
+            request: request.clone(),
             user: user.clone(),
             name: self.options.name.clone(),
             system: None,
@@ -655,10 +825,10 @@ impl Assistant {
                     agent.answer(&req, token, tx).await
                 })
             }
-            Responder::Detached { .. } => unreachable!("claimed above"),
+            Responder::Detached { .. } => unreachable!("claimed without an answer"),
             Responder::External { asks, timeout } => {
                 let (done, outcome) = tokio::sync::oneshot::channel();
-                let ask = Ask { request: req.request, user: req.user, chunks: tx, done };
+                let ask = Ask { key: marker.clone(), request: req.request, user: req.user, chunks: tx, done };
                 let sent = asks.send(ask).is_ok();
                 let timeout = *timeout;
                 tokio::spawn(async move {
@@ -676,9 +846,9 @@ impl Assistant {
                 })
             }
         };
-        Ok(Some(Answering {
+        Answering {
             marker,
-            request: request.text,
+            request,
             user,
             text: String::new(),
             last_write: Instant::now(),
@@ -686,7 +856,111 @@ impl Assistant {
             chunks,
             task,
             cancel,
-        }))
+        }
+    }
+
+    /// The request being answered changed: an agent starts over with the
+    /// new text, someone outside is told; deleted, it is dropped.
+    async fn follow_answering(
+        &mut self,
+        live: &mut AsyncSession,
+        a: &mut Option<Answering>,
+        report: &mut (dyn FnMut(Report) + Send),
+    ) -> hedgesync_core::Result<()> {
+        let Some(current) = a.as_ref() else { return Ok(()) };
+        let doc = live.text().to_owned();
+        let marker = current.marker.clone();
+        if reply_range(&doc, &marker).is_none() {
+            return Ok(()); // the reply was deleted: the next write notices
+        }
+        match request_above(&doc, &marker).filter(|b| self.trigger().takes(&b.text)) {
+            None => {
+                if Instant::now().duration_since(self.changed) < self.options.settle {
+                    self.check_at(self.changed + self.options.settle);
+                    return Ok(());
+                }
+                let gone = a.take().unwrap();
+                gone.cancel.cancel();
+                if let Some(next) = without_reply(&doc, &marker) {
+                    self.replace(live, &next)?;
+                    live.flush(FLUSH).await?;
+                }
+                report(Report::Withdrawn { key: marker });
+                self.schedule();
+            }
+            Some(b) if b.text != current.request => {
+                let user = self.authors.author_in(&doc, b.start, b.end);
+                if !self.ready(live, &doc, &b, user.as_deref()) {
+                    return Ok(());
+                }
+                if let Responder::Agent(_) = self.options.responder {
+                    let old = a.take().unwrap();
+                    old.cancel.cancel();
+                    self.write(live, &marker, "_…_", false);
+                    live.flush(FLUSH).await?;
+                    report(Report::Updated { key: marker.clone(), request: b.text.clone(), user: user.clone() });
+                    *a = Some(self.start(live, marker, b.text, user));
+                } else {
+                    a.as_mut().unwrap().request = b.text.clone();
+                    report(Report::Updated { key: marker, request: b.text, user });
+                }
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Takes the next written request, if any: claims it and starts the
+    /// agent.
+    async fn check(
+        &mut self,
+        live: &mut AsyncSession,
+        report: &mut (dyn FnMut(Report) + Send),
+    ) -> hedgesync_core::Result<Option<Answering>> {
+        if !live.can_edit() {
+            return Ok(None);
+        }
+        let detached = matches!(self.options.responder, Responder::Detached { .. });
+        if detached {
+            self.follow_claims(live, report).await?;
+        }
+        let doc = live.text().to_owned();
+        let candidates: Vec<Request> = find_requests(&doc, &self.trigger())
+            .into_iter()
+            .filter(|r| !r.answered && !self.ignored.contains(&r.text))
+            .collect();
+        for request in candidates {
+            let user = self.authors.author_in(&doc, request.start, request.end);
+            let block = Block { text: request.text.clone(), start: request.start, end: request.end };
+            if !self.ready(live, &doc, &block, user.as_deref()) {
+                continue;
+            }
+            if let Some(allow) = &self.options.allow {
+                if !user.as_ref().is_some_and(|u| allow.contains(&u.to_lowercase())) {
+                    self.ignored.insert(request.text.clone());
+                    report(Report::Refused { request: request.text, user });
+                    continue;
+                }
+            }
+            if detached {
+                let id = new_id();
+                let marker = request_marker(&id, unix_now(), &text_fp(&request.text));
+                let placeholder = format_reply(&self.options.name, "_…_", &marker);
+                self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
+                live.flush(FLUSH).await?;
+                report(Report::Claimed { id, request: request.text, user });
+                self.due = Some(Instant::now()); // the next one, if any
+                return Ok(None);
+            }
+            self.seq += 1;
+            let marker = format!("<!-- hedgesync:{}:{} --> ", std::process::id(), self.seq);
+            let placeholder = format_reply(&self.options.name, "_…_", &marker);
+            self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
+            live.flush(FLUSH).await?;
+            report(Report::Asked { request: request.text.clone(), user: user.clone() });
+            return Ok(Some(self.start(live, marker, request.text, user)));
+        }
+        Ok(None)
     }
 
     /// Runs until `stop` fires or the note goes away.
@@ -697,6 +971,7 @@ impl Assistant {
         report: &mut (dyn FnMut(Report) + Send),
     ) -> hedgesync_core::Result<Ended> {
         self.authors = Authorship::from_info(live.note_info());
+        self.changed = Instant::now();
         let known = self.recall();
         if self.options.answer_existing {
             self.schedule();
@@ -716,7 +991,10 @@ impl Assistant {
         }
         self.remember(live.text());
         let expiry = match self.options.responder {
-            Responder::Detached { timeout } => Some(timeout),
+            Responder::Detached { timeout } => {
+                self.schedule(); // claimed requests edited while not running
+                Some(timeout)
+            }
             _ => None,
         };
         let mut sweep = tokio::time::interval(Duration::from_secs(30));
@@ -731,22 +1009,29 @@ impl Assistant {
                             .and_then(|id| live.users().find(|u| &u.id == id))
                             .and_then(|u| u.name.clone());
                         self.authors.record(user, &operation);
-                        if answering.is_none() {
-                            self.schedule();
-                        }
+                        self.changed = Instant::now();
+                        self.schedule();
                     }
                     Event::Resynced(_) => {
                         self.authors = Authorship::from_info(live.note_info());
+                        self.changed = Instant::now();
                         self.schedule();
                     }
+                    // A cursor leaving a request may make it ready.
+                    Event::Presence if self.holding => self.check_at(Instant::now()),
                     Event::Deleted => break Ended::Deleted,
                     Event::Stopped(e) => return Err(e),
                     _ => {}
                 },
-                _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() && answering.is_none() => {
+                _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
                     self.due = None;
-                    answering = self.check(live, report).await?;
-                    self.remember(live.text());
+                    self.holding = false;
+                    if answering.is_some() {
+                        self.follow_answering(live, &mut answering, report).await?;
+                    } else {
+                        answering = self.check(live, report).await?;
+                        self.remember(live.text());
+                    }
                 }
                 chunk = async { answering.as_mut().unwrap().chunks.recv().await }, if answering.is_some() => {
                     let a = answering.as_mut().unwrap();
@@ -856,17 +1141,27 @@ mod tests {
 
     #[test]
     fn detached_requests() {
-        let m = request_marker("abc123", 100);
-        let doc = format!("@ai q\n\n> **ai:** {m}_…_\n\nx <!-- hedgesync:req:zz:5 --> not a quote\n\n@ai r\n\n> **ai:** {}Half\n> way", request_marker("def456", 200));
+        let m = request_marker("abc123", 100, &text_fp("@ai q"));
+        let doc = format!("@ai q\n\n> **ai:** {m}_…_\n\nx <!-- hedgesync:req:zz:5 --> not a quote\n\n@ai r\n\n> **ai:** <!-- hedgesync:req:def456:200 --> Half\n> way");
         let open = open_requests(&doc);
-        let ids: Vec<_> = open.iter().map(|r| (r.id.as_str(), r.since, r.name.as_str())).collect();
-        assert_eq!(ids, [("abc123", 100, "ai"), ("def456", 200, "ai")]);
+        let ids: Vec<_> = open.iter().map(|r| (r.id.as_str(), r.since, r.name.as_str(), r.fp.is_some())).collect();
+        // A placeholder without fingerprint (before 3.3) still counts.
+        assert_eq!(ids, [("abc123", 100, "ai", true), ("def456", 200, "ai", false)]);
+        assert_eq!(open[1].marker, "<!-- hedgesync:req:def456:200 --> ");
 
-        let interim = fill_request(&doc, "abc123", "Looking", false, 150).unwrap();
-        assert!(interim.starts_with(&format!("@ai q\n\n> **ai:** {}Looking\n\nx", request_marker("abc123", 150))));
-        let done = fill_request(&interim, "abc123", "A\nB", true, 160).unwrap();
+        let interim = fill_request(&doc, "abc123", "Looking", false, 150, false).unwrap();
+        let m150 = request_marker("abc123", 150, &text_fp("@ai q"));
+        assert!(interim.starts_with(&format!("@ai q\n\n> **ai:** {m150}Looking\n\nx")));
+        let done = fill_request(&interim, "abc123", "A\nB", true, 160, false).unwrap();
         assert!(done.starts_with("@ai q\n\n> **ai:** A\n> B\n\nx"));
-        assert!(fill_request(&done, "abc123", "again", true, 0).unwrap_err().contains("Waiting: def456."));
+        assert!(fill_request(&done, "abc123", "again", true, 0, false).unwrap_err().contains("Waiting: def456."));
+
+        // Edited since it was announced: the answer is refused.
+        let edited = interim.replacen("@ai q", "@ai q, and more?", 1);
+        let err = fill_request(&edited, "abc123", "A", true, 0, false).unwrap_err();
+        assert!(err.contains("was edited after it was announced; it now reads: \"@ai q, and more?\""), "{err}");
+        assert!(fill_request(&edited, "abc123", "Wait", false, 0, false).is_ok());
+        assert!(fill_request(&edited, "abc123", "A", true, 0, true).is_ok());
 
         let (expired, ids) = expire_requests(&doc, "AI", 150, 60).unwrap();
         assert_eq!(ids, ["abc123"]);
@@ -881,5 +1176,27 @@ mod tests {
         );
         assert!(expire_requests(&expired, "ai", 300, 60).is_none());
         assert!(find_requests(&expired, &Trigger::mention("ai")).iter().all(|r| r.answered));
+    }
+
+    #[test]
+    fn requests_above_their_reply() {
+        assert!(looks_finished("Run ls and report."));
+        assert!(looks_finished("What now? "));
+        assert!(looks_finished("see `code`"));
+        assert!(!looks_finished("@claude Please r"));
+        assert!(!looks_finished("first, then"));
+
+        let doc = "# T\n\n@ai one\ntwo\n\n> **ai:** M _…_\n\nafter";
+        let b = request_above(doc, "M ").unwrap();
+        assert_eq!((b.text.as_str(), &doc[b.start..b.end]), ("@ai one\ntwo", "@ai one\ntwo"));
+        // The blank line deleted: the quote joined the paragraph.
+        let joined = "@ai one\n> **ai:** M _…_";
+        assert_eq!(request_above(joined, "M ").unwrap().text, "@ai one");
+        assert!(request_above("> **ai:** M _…_", "M ").is_none());
+        assert!(request_above(doc, "nope").is_none());
+
+        assert_eq!(without_reply(doc, "M ").unwrap(), "# T\n\n@ai one\ntwo\n\nafter");
+        assert_eq!(without_reply("q\n\n> **ai:** M x\n", "M ").unwrap(), "q\n");
+        assert_eq!(without_reply("> **ai:** M x\n\nrest", "M ").unwrap(), "rest");
     }
 }

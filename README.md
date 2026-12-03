@@ -390,6 +390,12 @@ hedgesync assistant https://md.example.com/abc --api https://openrouter.ai/api/v
 Everyone who can edit the note can use your agent (and your API credits);
 `--allow <user>` limits it to these display names.
 
+A request is taken once you pause typing (`--settle`, 2 s) and your cursor
+has left it; while your cursor is still in the paragraph it waits for a
+longer pause (`--hold`, 15 s), so half a sentence is not answered. Edit a
+request while it is being answered and the agent starts over; delete it and
+the reply goes too.
+
 `--questions` answers every paragraph that ends in a question mark, no
 mention needed (`--match <regex>` for other patterns). `--instructions
 <file>` adds your rules to the agent's system prompt and `--context <file>`

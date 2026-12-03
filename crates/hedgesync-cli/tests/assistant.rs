@@ -35,7 +35,7 @@ fn start(url: &str, args: &[&str]) -> Running {
     let child = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
         .arg("assistant")
         .arg(url)
-        .args(["--settle", "0.2"])
+        .args(["--settle", "0.2", "--hold", "0.5"])
         .args(args)
         .env("HEDGESYNC_CACHE_DIR", std::path::Path::new(&dir.join("cookies.json")).with_file_name("cache"))
         .env("HEDGESYNC_COOKIE_FILE", dir.join("cookies.json"))
@@ -141,4 +141,28 @@ fn questions_with_instructions_and_context() {
         "# Meeting\n\nAn old question?\n\n## When?\n\nWhen is the deadline?\n\n> **ai:** 3\n\nNo question."
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_edited_request_is_asked_again_and_a_deleted_one_dropped() {
+    let server = TestServer::start();
+    server.add_note("e", "start");
+    let url = format!("{}/e", server.url());
+    let agent = r#"sleep 1.5; printf 'got: %s' "$HEDGESYNC_REQUEST""#;
+    let assistant = start(&url, &["--agent", agent]);
+    server.edit("e", "start\n\n@ai what is 1+1?");
+    wait_for("the claim", || server.text("e").unwrap().contains("> **ai:** <!-- hedgesync:"));
+    let now = server.text("e").unwrap();
+    server.edit("e", &now.replace("what is 1+1?", "what is 2+2?"));
+    wait_for("the answer", || server.text("e").unwrap().contains("> **ai:** got:"));
+    assert_eq!(server.text("e").unwrap(), "start\n\n@ai what is 2+2?\n\n> **ai:** got: @ai what is 2+2?\n");
+    assert!(assistant.logged("updated"));
+
+    server.edit("e", "start\n\n@ai what is 2+2?\n\n> **ai:** got: @ai what is 2+2?\n\n@ai and 3+3?");
+    wait_for("the second claim", || server.text("e").unwrap().contains("3+3?\n\n> **ai:** <!-- hedgesync:"));
+    let now = server.text("e").unwrap();
+    server.edit("e", &now.replace("\n\n@ai and 3+3?", ""));
+    wait_for("the withdrawal", || assistant.logged("withdrawn"));
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(server.text("e").unwrap(), "start\n\n@ai what is 2+2?\n\n> **ai:** got: @ai what is 2+2?\n");
 }
