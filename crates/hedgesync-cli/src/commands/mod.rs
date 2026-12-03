@@ -136,3 +136,28 @@ pub fn run(ctx: &Context, command: Command) -> Result<()> {
         Command::SelfUpdate(c) => c.run(ctx),
     }
 }
+
+/// Cancels `stop` on Ctrl+C, and on Unix also on SIGTERM and SIGHUP (how
+/// supervisors and agent harnesses end a background process), so a command
+/// can tidy up before it exits.
+pub fn cancel_on_signals(stop: tokio_util::sync::CancellationToken) {
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let term = signal(SignalKind::terminate());
+            let hup = signal(SignalKind::hangup());
+            if let (Ok(mut term), Ok(mut hup)) = (term, hup) {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                    _ = hup.recv() => {}
+                }
+                stop.cancel();
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
+        stop.cancel();
+    });
+}

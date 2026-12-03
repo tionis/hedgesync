@@ -300,7 +300,10 @@ name; `--questions` for every paragraph ending in `?`) and pauses typing for
 it and pushes it to the session as
 `<channel source="hedgesync" note="…" request_id="r1" from="Alice">`. The
 agent works with its usual tools and memory, then calls `reply` with the
-`request_id`: the answer replaces the placeholder (`> **claude:** …`).
+`request_id`: the answer replaces the placeholder (`> **claude:** …`),
+which says `_working…_` until then (`_edited: answering the new text…_`
+after an edit; `--via` adds a label such as `claude (main session)`; if the
+server stops first, it says so).
 While the author's cursor is still in the paragraph, the pause must be 15 s
 (`--hold`), so half-written requests are not sent; edits after that arrive
 as another event for the same `request_id`, and deleting the request
@@ -397,6 +400,22 @@ placeholder carries the request's id, so the note itself is the state.
   characters escaped, so note text cannot end the line, fake an event or
   forge a field. It is still written by whoever can edit the note: pass
   `--allow`.
+- **What the note shows.** The placeholder quote is the request's status,
+  replaced by the answer, so nothing is left over: `_working…_` once
+  claimed, `_edited: answering the new text…_` after an `update`, the
+  agent's `--interim` text, a timeout notice, and `_not being read right
+  now (the listener stopped): picked up when it runs again_` while no
+  `requests` runs (written when it gets Ctrl+C, SIGTERM or SIGHUP, and
+  turned back into `_working…_` when it starts again). Nothing is written
+  before a request is taken: an edit next to the author's cursor while
+  they type would be more disruptive than helpful. `--via "main session"`
+  labels the quotes `> **claude (main session):**`, so readers see which
+  agent answered; the answer keeps the label.
+- **Status.** `hedgesync requests <url> --status` lists the open requests
+  (id, minutes since claimed or last interim text, state, text), who is
+  connected, and whether a `requests` for this note and name runs on this
+  machine (it holds a lock in the cache directory; a second one for the
+  same note and name is refused).
 - **Expiry and restarts.** Claude Code stops a monitor after at most 30
   minutes; re-arm it with the same command. Nothing is lost: placeholders
   stay (and `reply` keeps working), `ready` lists the claimed requests still

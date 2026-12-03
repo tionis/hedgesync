@@ -110,8 +110,75 @@ fn mentions(text: &str, name: &str) -> bool {
 
 fn is_reply(text: &str, name: &str) -> bool {
     let Some(rest) = text.strip_prefix('>') else { return false };
-    let rest = rest.trim_start().to_lowercase();
-    rest.starts_with(&format!("**{}:**", name.to_lowercase()))
+    let Some(rest) = rest.trim_start().strip_prefix("**") else { return false };
+    rest.find(":**").is_some_and(|end| label_is(&rest[..end], name))
+}
+
+/// A reply quote's label: the name, and with `via` who answers from where
+/// (`claude (main session)`).
+pub fn label(name: &str, via: Option<&str>) -> String {
+    match via {
+        Some(v) => format!("{name} ({v})"),
+        None => name.to_owned(),
+    }
+}
+
+/// Whether a reply quote's label is `name`'s, with or without a `via`.
+pub fn label_is(label: &str, name: &str) -> bool {
+    let base = match label.strip_suffix(')').and_then(|l| l.split_once(" (")) {
+        Some((base, _)) => base,
+        None => label,
+    };
+    base.eq_ignore_ascii_case(name)
+}
+
+/// Whether `via` can go in a label: one short line, no Markdown that ends
+/// the label.
+pub fn valid_via(via: &str) -> bool {
+    !via.trim().is_empty()
+        && via.chars().count() <= 40
+        && !via.chars().any(|c| c.is_control() || matches!(c, '*' | ':' | '(' | ')' | '<' | '>' | '_' | '`'))
+}
+
+/// Checks a --via value: the message for a bad one.
+pub fn check_via(via: Option<&str>) -> Result<(), String> {
+    match via {
+        Some(v) if !valid_via(v) => Err(format!("Invalid --via \"{v}\": up to 40 characters, without * : ( ) < > _ `")),
+        _ => Ok(()),
+    }
+}
+
+/// What a placeholder says while hedgesync knows more than whoever answers.
+/// The answer replaces it.
+pub const WORKING: &str = "_working…_";
+pub const EDITED: &str = "_edited: answering the new text…_";
+pub const PAUSED: &str = "_not being read right now (the listener stopped): picked up when it runs again_";
+pub const STOPPED: &str = "⚠ Stopped before answering: delete this reply to ask again";
+
+/// Whether a placeholder's text is one of hedgesync's (not the agent's).
+pub fn is_status(text: &str) -> bool {
+    matches!(text.trim(), "" | "…" | "_…_" | WORKING | EDITED | PAUSED)
+}
+
+/// The note with the placeholders of `name` whose text `from` accepts
+/// saying `to` instead (markers kept); None when none changed.
+pub fn restate(doc: &str, name: &str, from: impl Fn(&str) -> bool, to: &str) -> Option<String> {
+    let mut doc = doc.to_owned();
+    let mut changed = false;
+    for r in open_requests(&doc.clone()) {
+        if !label_is(&r.name, name) {
+            continue;
+        }
+        let Some(range) = reply_range(&doc, &r.marker) else { continue };
+        let now = quote_text(&doc, range, &r.name, &r.marker);
+        if now.trim() == to || !from(&now) {
+            continue;
+        }
+        let reply = format_reply(&r.name, to, &r.marker);
+        doc = format!("{}{reply}{}", &doc[..range.0], &doc[range.1..]);
+        changed = true;
+    }
+    changed.then_some(doc)
 }
 
 /// Paragraphs a pattern never takes: headings, quotes (replies among
@@ -332,6 +399,11 @@ pub fn open_requests(doc: &str) -> Vec<OpenRequest> {
     out
 }
 
+/// What the placeholder of an open request says now.
+pub fn quote_text_of(doc: &str, r: &OpenRequest) -> Option<String> {
+    Some(quote_text(doc, reply_range(doc, &r.marker)?, &r.name, &r.marker))
+}
+
 /// The text of the reply quote at `range`, without its label and marker.
 fn quote_text(doc: &str, (start, end): (usize, usize), name: &str, marker: &str) -> String {
     let quote = &doc[start..end];
@@ -385,12 +457,12 @@ pub fn expire_requests(doc: &str, name: &str, cutoff: i64, minutes: u64) -> Opti
     let mut doc = doc.to_owned();
     let mut ids = Vec::new();
     for r in open_requests(&doc.clone()) {
-        if r.since >= cutoff || !r.name.eq_ignore_ascii_case(name) {
+        if r.since >= cutoff || !label_is(&r.name, name) {
             continue;
         }
         let Some(range) = reply_range(&doc, &r.marker) else { continue };
         let text = quote_text(&doc, range, &r.name, &r.marker);
-        let text = if text.trim() == "_…_" { String::new() } else { format!("{}\n\n", text.trim_end()) };
+        let text = if is_status(&text) { String::new() } else { format!("{}\n\n", text.trim_end()) };
         let notice = format!("{text}⚠ No reply within {minutes} minutes: delete this reply to ask again");
         let reply = format_reply(&r.name, &notice, "");
         doc = format!("{}{reply}{}", &doc[..range.0], &doc[range.1..]);
@@ -469,6 +541,9 @@ pub struct Options {
     pub memory: Option<PathBuf>,
     /// Log on stderr why each request waits or is taken.
     pub debug: bool,
+    /// Who answers from where, after the name in reply quotes
+    /// (`claude (main session)`).
+    pub via: Option<String>,
 }
 
 /// What happened, for the log.
@@ -640,6 +715,10 @@ impl Assistant {
         }
     }
 
+    fn label(&self) -> String {
+        label(&self.options.name, self.options.via.as_deref())
+    }
+
     fn trigger(&self) -> Trigger {
         Trigger { pattern: self.options.pattern.clone(), ..Trigger::mention(&self.options.name) }
     }
@@ -808,7 +887,7 @@ impl Assistant {
     fn write(&mut self, live: &mut AsyncSession, marker: &str, text: &str, done: bool) -> bool {
         let current = live.text().to_owned();
         let Some((start, end)) = reply_range(&current, marker) else { return false };
-        let reply = format_reply(&self.options.name, text, if done { "" } else { marker });
+        let reply = format_reply(&self.label(), text, if done { "" } else { marker });
         let next = format!("{}{reply}{}", &current[..start], &current[end..]);
         if self.replace(live, &next).is_err() {
             return false;
@@ -826,7 +905,7 @@ impl Assistant {
     ) -> hedgesync_core::Result<()> {
         let trigger = self.trigger();
         for r in open_requests(live.text()) {
-            if !r.name.eq_ignore_ascii_case(&self.options.name) {
+            if !label_is(&r.name, &self.options.name) {
                 continue;
             }
             let doc = live.text().to_owned();
@@ -847,7 +926,9 @@ impl Assistant {
                         continue;
                     }
                     let marker = request_marker(&r.id, r.since, &text_fp(&b.text));
-                    self.replace(live, &doc.replacen(&r.marker, &marker, 1))?;
+                    let Some(range) = reply_range(&doc, &r.marker) else { continue };
+                    let reply = format_reply(&r.name, EDITED, &marker);
+                    self.replace(live, &format!("{}{reply}{}", &doc[..range.0], &doc[range.1..]))?;
                     live.flush(FLUSH).await?;
                     report(Report::Updated { key: r.id, request: b.text, user });
                 }
@@ -950,12 +1031,14 @@ impl Assistant {
                 if let Responder::Agent(_) = self.options.responder {
                     let old = a.take().unwrap();
                     old.cancel.cancel();
-                    self.write(live, &marker, "_…_", false);
+                    self.write(live, &marker, EDITED, false);
                     live.flush(FLUSH).await?;
                     report(Report::Updated { key: marker.clone(), request: b.text.clone(), user: user.clone() });
                     *a = Some(self.start(live, marker, b.text, user));
                 } else {
                     a.as_mut().unwrap().request = b.text.clone();
+                    self.write(live, &marker, EDITED, false);
+                    live.flush(FLUSH).await?;
                     report(Report::Updated { key: marker, request: b.text, user });
                 }
             }
@@ -999,7 +1082,7 @@ impl Assistant {
             if detached {
                 let id = new_id();
                 let marker = request_marker(&id, unix_now(), &text_fp(&request.text));
-                let placeholder = format_reply(&self.options.name, "_…_", &marker);
+                let placeholder = format_reply(&self.label(), WORKING, &marker);
                 self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
                 live.flush(FLUSH).await?;
                 report(Report::Claimed { id, request: request.text, user });
@@ -1008,7 +1091,7 @@ impl Assistant {
             }
             self.seq += 1;
             let marker = format!("<!-- hedgesync:{}:{} --> ", std::process::id(), self.seq);
-            let placeholder = format_reply(&self.options.name, "_…_", &marker);
+            let placeholder = format_reply(&self.label(), WORKING, &marker);
             self.replace(live, &with_placeholder(&doc, request.end, &placeholder))?;
             live.flush(FLUSH).await?;
             report(Report::Asked { request: request.text.clone(), user: user.clone() });
@@ -1047,6 +1130,12 @@ impl Assistant {
         let expiry = match self.options.responder {
             Responder::Detached { timeout } => {
                 self.schedule(); // claimed requests edited while not running
+                if live.can_edit() {
+                    if let Some(next) = restate(live.text(), &self.options.name, |t| t.trim() == PAUSED, WORKING) {
+                        self.replace(live, &next)?;
+                        live.flush(FLUSH).await?;
+                    }
+                }
                 Some(timeout)
             }
             _ => None,
@@ -1144,10 +1233,18 @@ impl Assistant {
                 _ = stop.cancelled() => break Ended::Stopped,
             }
         };
+        // Say that claimed requests are not being read until it runs again.
+        if matches!(ended, Ended::Stopped) && expiry.is_some() && live.can_edit() {
+            if let Some(next) = restate(live.text(), &self.options.name, is_status, PAUSED) {
+                if self.replace(live, &next).is_ok() {
+                    let _ = live.flush(FLUSH).await;
+                }
+            }
+        }
         // Don't leave a placeholder behind.
         if let Some(a) = answering.take() {
             a.cancel.cancel();
-            let text = format!("{}{}_(stopped)_", a.text, if a.text.trim().is_empty() { "" } else { "\n\n" });
+            let text = if a.text.trim().is_empty() { STOPPED.to_owned() } else { format!("{}\n\n{STOPPED}", a.text) };
             if self.write(live, &a.marker, &text, true) {
                 let _ = live.flush(FLUSH).await;
             }
@@ -1170,6 +1267,28 @@ mod tests {
         assert_eq!(&doc[r[0].start..r[0].end], r[0].text);
         assert_eq!(r[1].text, "Ask @Claude-bot or @CLAUDE again");
         assert!(!r[1].answered);
+    }
+
+    #[test]
+    fn labels_and_states() {
+        assert_eq!(label("claude", Some("main session")), "claude (main session)");
+        assert!(label_is("claude (main session)", "Claude") && label_is("claude", "claude"));
+        assert!(!label_is("claudette", "claude") && !label_is("bot (claude)", "claude"));
+        assert!(valid_via("main session") && valid_via("Eric's laptop"));
+        assert!(!valid_via("a:b") && !valid_via("x)") && !valid_via("**") && !valid_via(" ") && !valid_via("a\nb"));
+        let doc = "@claude q?\n\n> **claude (helper):** answered\n\n@claude r?";
+        let r = find_requests(doc, &Trigger::mention("claude"));
+        assert!(r[0].answered && !r[1].answered, "{r:?}");
+
+        let m1 = request_marker("aaa111", 5, "00000000");
+        let m2 = request_marker("bbb222", 5, "00000000");
+        let doc = format!("@ai a\n\n> **ai (x):** {m1}{WORKING}\n\n@ai b\n\n> **ai:** {m2}Half way\n");
+        let paused = restate(&doc, "ai", is_status, PAUSED).unwrap();
+        assert!(paused.contains(&format!("> **ai (x):** {m1}{PAUSED}\n")), "{paused}");
+        assert!(paused.contains(&format!("{m2}Half way")), "interim text stays: {paused}");
+        assert!(restate(&paused, "ai", is_status, PAUSED).is_none());
+        let back = restate(&paused, "ai", |t| t.trim() == PAUSED, WORKING).unwrap();
+        assert_eq!(back, doc);
     }
 
     #[test]

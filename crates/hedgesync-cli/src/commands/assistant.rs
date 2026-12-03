@@ -95,6 +95,10 @@ pub struct Assistant {
     /// taken (the author's cursor as HedgeDoc reports it, the pause needed)
     #[arg(long)]
     debug: bool,
+    /// Who answers from where, shown after the name in reply quotes:
+    /// --via "main session" gives `> **claude (main session):**`
+    #[arg(long, value_name = "TEXT")]
+    via: Option<String>,
     /// Also take paragraphs matching this regular expression as requests
     /// (besides @<name> mentions)
     #[arg(long, value_name = "REGEX", conflicts_with = "questions")]
@@ -143,6 +147,7 @@ impl Assistant {
             return Err(CliError::new(format!("Invalid name \"{name}\" (letters, digits, _ and - only)")));
         }
         let allow: Vec<String> = self.allow.iter().map(|a| a.to_lowercase()).collect();
+        crate::note_assistant::check_via(self.via.as_deref()).map_err(CliError::new)?;
         let settle = seconds(self.settle, 2.0, "--settle")?;
         let hold = seconds(self.hold, 15.0, "--hold")?;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -171,13 +176,10 @@ impl Assistant {
                 update: Duration::from_millis(300),
                 memory: None,
                 debug: self.debug,
+                via: self.via.clone(),
             });
             let stop = CancellationToken::new();
-            let on_signal = stop.clone();
-            tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                on_signal.cancel();
-            });
+            super::cancel_on_signals(stop.clone());
             ctx.info(&format!(
                 "{} @{name} {}",
                 ctx.paint("32", "✓ Listening for"),

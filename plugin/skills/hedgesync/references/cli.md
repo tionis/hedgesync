@@ -25,6 +25,7 @@ and `--json` gives machine-readable output for most.
 | Answer @mentions with an LLM | `hedgesync assistant <url> --agent claude` |
 | ... and questions, with project files | `hedgesync assistant <url> --agent claude --questions --instructions rules.md --context plan.md` |
 | Requests as lines, for a Monitor | `hedgesync requests <url> --allow <user>`, then `hedgesync reply <url> <id> 'text'` |
+| Open requests and whether a listener runs | `hedgesync requests <url> --status` |
 | One line per new matching line | `hedgesync watch <url> --match '^#{1,3} '` (`--paragraphs`, `--context N`, `--allow`) |
 | Append to notes from webhooks | `hedgesync serve --note name=<url>` |
 | Delete a note (owner only, irreversible) | `hedgesync delete <url>` |

@@ -430,7 +430,10 @@ process's output into notifications, such as Claude Code's Monitor; the
 agent answers with `hedgesync reply <url> <id> <text>`. `hedgesync watch
 <url> --match <regex>` prints a line per new match of any pattern (ticked
 boxes, headings) without claiming. Note text in these lines is quoted and
-escaped so it cannot fake a line. See
+escaped so it cannot fake a line. The placeholder says what is going on
+(working, edited, the agent's progress, not being read while `requests` is
+stopped) until the answer replaces it, and `hedgesync requests <url>
+--status` lists the open requests and whether a listener runs. See
 [docs/agents.md](docs/agents.md#requests-as-lines-for-a-monitor).
 
 It runs until stopped and reconnects on its own. To keep it running after

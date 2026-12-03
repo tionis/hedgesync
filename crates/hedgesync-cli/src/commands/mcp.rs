@@ -138,6 +138,10 @@ pub struct Mcp {
     /// decision, why a request waits or is taken
     #[arg(long, requires = "channel")]
     debug: bool,
+    /// With --channel: who answers from where, shown after the name in
+    /// reply quotes (--via "main session": `> **claude (main session):**`)
+    #[arg(long, value_name = "TEXT", requires = "channel")]
+    via: Option<String>,
 }
 
 impl Mcp {
@@ -216,6 +220,8 @@ impl Mcp {
             .map(|p| regex::Regex::new(&p).map_err(|e| CliError::new(format!("Invalid --match: {e}"))))
             .transpose()?;
         let allow: Vec<String> = self.allow.iter().map(|a| a.to_lowercase()).collect();
+        let via = self.via.clone().filter(|v| !v.trim().is_empty());
+        crate::note_assistant::check_via(via.as_deref()).map_err(CliError::new)?;
         Ok(ChannelOptions {
             notes: self.channel_notes()?,
             name: self.channel_name()?,
@@ -224,6 +230,7 @@ impl Mcp {
             settle: seconds(self.settle, 2.0, "--settle")?,
             hold: seconds(self.hold, 15.0, "--hold")?,
             debug: self.debug,
+            via,
         })
     }
 

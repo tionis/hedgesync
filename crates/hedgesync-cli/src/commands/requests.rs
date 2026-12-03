@@ -14,7 +14,8 @@ use crate::context::{input, note_arg, Context};
 use crate::error::{CliError, Result};
 use crate::event_line::{cut, line, Field};
 use crate::note_assistant::{
-    fill_request, open_requests, valid_id, Assistant as Runner, Ended, Options, Report, Responder, QUESTIONS,
+    check_via, fill_request, is_status, label_is, open_requests, quote_text_of, request_above, valid_id,
+    Assistant as Runner, Ended, Options, Report, Responder, EDITED, PAUSED, QUESTIONS,
 };
 
 /// Print requests written into a note, one line each, for an agent to answer
@@ -51,7 +52,10 @@ that are announced as `update` lines, and `reply` refuses an answer while the
 request reads differently from what was last announced (--force overrides).
 
 The note is the state: a request with a reply quote below it is handled.
-Placeholders stay when this command stops, so `reply` still works and a
+The placeholder says what is going on (\"working…\", \"edited: answering the new
+text…\", the agent's --interim text) until the answer replaces it.
+Placeholders stay when this command stops (Ctrl+C, SIGTERM, SIGHUP), saying
+\"not being read right now\" until it runs again, so `reply` still works and a
 restart does not ask again; one older than --timeout gets a timeout notice
 from the next run. Requests written while it was not running are taken when
 it starts again (it remembers which ones were already there); on the first
@@ -105,6 +109,44 @@ pub struct Requests {
     /// taken (the author's cursor as HedgeDoc reports it, the pause needed)
     #[arg(long)]
     debug: bool,
+    /// Who answers from where, shown after the name in the reply quote:
+    /// --via "main session" gives `> **claude (main session):**`
+    #[arg(long, value_name = "TEXT")]
+    via: Option<String>,
+    /// Print the note's open requests (age, state, text) and whether a
+    /// listener runs for it on this machine, then exit
+    #[arg(long)]
+    status: bool,
+}
+
+/// The lock a running `requests` holds, per note and name, so `--status`
+/// can tell whether one runs here. It holds the process id.
+fn lock_path(url: &str, name: &str) -> Option<PathBuf> {
+    let dir = crate::note_cache::path()?.parent()?.join("requests");
+    let hash = Sha256::digest(format!("{url}\n{}", name.to_lowercase()).as_bytes());
+    let hex: String = hash.iter().take(12).map(|b| format!("{b:02x}")).collect();
+    Some(dir.join(format!("{hex}.lock")))
+}
+
+/// Takes the lock (None if another process holds it, or it cannot be made).
+fn take_lock(path: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(path).ok()?;
+    file.try_lock().ok()?;
+    use std::io::{Seek, Write};
+    let _ = file.set_len(0);
+    let _ = file.rewind();
+    let _ = write!(file, "{}", std::process::id());
+    Some(file)
+}
+
+/// Whether a listener holds the lock, and its process id.
+fn lock_holder(path: &std::path::Path) -> Option<String> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path).ok()?;
+    match file.try_lock() {
+        Ok(()) => None,
+        Err(_) => Some(std::fs::read_to_string(path).unwrap_or_default().trim().to_owned()),
+    }
 }
 
 /// Where a run remembers the requests it left alone: per note, name and
@@ -133,6 +175,25 @@ impl Requests {
         if self.timeout == 0 {
             return Err(CliError::new("--timeout must be at least 1 minute"));
         }
+        check_via(self.via.as_deref()).map_err(CliError::new)?;
+        if self.status {
+            return status(ctx, &note, &name, self.timeout);
+        }
+        let lock = lock_path(&url, &name);
+        let _held = match &lock {
+            Some(path) => match take_lock(path) {
+                Some(f) => Some(f),
+                None => {
+                    let pid = lock_holder(path).filter(|p| !p.is_empty());
+                    return Err(CliError::new(format!(
+                        "Another `hedgesync requests` already serves @{name} in this note{}",
+                        pid.map(|p| format!(" (process {p})")).unwrap_or_default()
+                    ))
+                    .hint("Stop it first, or use another --name"));
+                }
+            },
+            None => None,
+        };
         let allow: Vec<String> = self.allow.iter().map(|a| a.to_lowercase()).collect();
         let settle = seconds(self.settle, 2.0, "--settle")?;
         let hold = seconds(self.hold, 15.0, "--hold")?;
@@ -173,11 +234,8 @@ impl Requests {
                     "The note is \"{permission}\": anyone who can open it can send requests. Consider --allow <user>."
                 ));
             }
-            let waiting: Vec<String> = open_requests(live.text())
-                .into_iter()
-                .filter(|r| r.name.eq_ignore_ascii_case(&name))
-                .map(|r| r.id)
-                .collect();
+            let waiting: Vec<String> =
+                open_requests(live.text()).into_iter().filter(|r| label_is(&r.name, &name)).map(|r| r.id).collect();
             emit(
                 "ready",
                 vec![
@@ -201,13 +259,10 @@ impl Requests {
                 update: Duration::from_millis(300),
                 memory,
                 debug: self.debug,
+                via: self.via.clone(),
             });
             let stop = CancellationToken::new();
-            let on_signal = stop.clone();
-            tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                on_signal.cancel();
-            });
+            super::cancel_on_signals(stop.clone());
             let mut report = |r: Report| match r {
                 Report::Claimed { id, request, user } => {
                     let (text, truncated) = cut(&request, max);
@@ -252,6 +307,79 @@ impl Requests {
         emit("stopped", vec![("note", note.url())], vec![("reason", &reason)]);
         Err(CliError::new(format!("Stopped watching {}: {reason}", note.url())))
     }
+}
+
+/// `requests --status`: the open requests and whether a listener runs.
+fn status(ctx: &Context, note: &hedgesync_core::note_ref::NoteRef, name: &str, timeout: u64) -> Result<()> {
+    let url = note.url();
+    let listener = lock_path(&url, name).and_then(|p| lock_holder(&p));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| CliError::new(format!("Could not start the runtime: {e}")))?;
+    let (doc, others) = rt.block_on(async {
+        let mut live = ctx.open_async(note, None).await?;
+        // Presence arrives just after the connection.
+        let until = tokio::time::Instant::now() + Duration::from_millis(1500);
+        while let Ok(Ok(_)) = tokio::time::timeout_at(until, live.next_event()).await {}
+        let own = live.own_user().map(|u| u.id.clone());
+        let others: Vec<String> = live
+            .users()
+            .filter(|u| Some(&u.id) != own.as_ref())
+            .map(|u| u.name.clone().unwrap_or_else(|| "?".into()))
+            .collect();
+        let doc = live.text().to_owned();
+        live.stop();
+        Ok::<_, CliError>((doc, others))
+    })?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let open: Vec<_> = open_requests(&doc).into_iter().filter(|r| label_is(&r.name, name)).collect();
+    let rows: Vec<serde_json::Value> = open
+        .iter()
+        .map(|r| {
+            let shown = quote_text_of(&doc, r).unwrap_or_default();
+            let state = match shown.trim() {
+                t if t == PAUSED => "paused",
+                t if t == EDITED => "edited",
+                t if is_status(t) => "working",
+                _ => "interim",
+            };
+            let request = request_above(&doc, &r.marker).map(|b| b.text).unwrap_or_default();
+            let minutes = (now - r.since).max(0) / 60;
+            json!({ "id": r.id, "minutes": minutes, "state": state, "request": request })
+        })
+        .collect();
+    if ctx.json {
+        let v = json!({
+            "note": url, "name": name, "listener": listener.is_some(),
+            "pid": listener.clone().filter(|p| !p.is_empty()), "connected": others, "open": rows,
+        });
+        println!("{}", crate::event_line::json(&v));
+        return Ok(());
+    }
+    match &listener {
+        Some(pid) if !pid.is_empty() => println!("listener: running on this machine (process {pid})"),
+        Some(_) => println!("listener: running on this machine"),
+        None => println!("listener: none on this machine (requests are not being read from here)"),
+    }
+    let names = if others.is_empty() { "nobody else".to_owned() } else { others.join(", ") };
+    println!("connected: {names}");
+    if rows.is_empty() {
+        println!("open requests: none");
+    } else {
+        println!("open requests ({}; a timeout notice after {timeout} min):", rows.len());
+        for r in &rows {
+            let text = cut(r["request"].as_str().unwrap_or(""), 60).0;
+            println!(
+                "  {}  {:>4} min  {:<8} {}",
+                r["id"].as_str().unwrap_or(""),
+                r["minutes"].as_i64().unwrap_or(0),
+                r["state"].as_str().unwrap_or(""),
+                crate::event_line::quote(&text)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Answer a request printed by `hedgesync requests`

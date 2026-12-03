@@ -28,6 +28,17 @@
   editor lost focus (no cursor) is not taken as done. For `assistant`,
   `requests` and `mcp --channel`; `--debug` logs each decision on stderr
   (the author's connections and cursor lines, the pause needed).
+- The note shows what happens to a request: its placeholder says
+  `_working…_`, `_edited: answering the new text…_` after an edit, the
+  agent's interim text, or, while `requests` is not running (stopped by
+  Ctrl+C, SIGTERM or SIGHUP), that it is not being read; the answer
+  replaces it. The assistant and the channel say "Stopped before
+  answering" when they stop mid-request.
+- `--via <text>` (`requests`, `assistant`, `mcp --channel`) labels reply
+  quotes with who answers from where: `> **claude (main session):**`.
+- `hedgesync requests <url> --status` lists the open requests with age,
+  state and text, who is connected, and whether a listener runs on this
+  machine; a second `requests` for the same note and name is refused.
 - A mention written as inline code (`` `@claude` ``) is not a request, as
   in code blocks already.
 - Requests edited after they were taken are followed: `requests` prints an

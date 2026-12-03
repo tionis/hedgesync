@@ -115,7 +115,7 @@ fn claims_prints_one_line_and_reply_fills_it() {
     assert_eq!(serde_json::from_str::<String>(text).unwrap(), evil);
     let note = server.text("n").unwrap();
     assert!(note.contains(&format!("{evil}\n\n> **claude:** <!-- hedgesync:req:{id}:")), "{note}");
-    assert!(note.ends_with(" --> _…_\n\nThe end."), "{note}");
+    assert!(note.ends_with(" --> _working…_\n\nThe end."), "{note}");
 
     let out = reply(&dir, &url, &[&id, "--interim", "Looking…"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -310,6 +310,7 @@ fn typing_waits_for_the_author_and_edits_are_followed() {
     let update = w.wait_line("update ", 1);
     assert!(update.starts_with(&format!("update id={id} ")), "{update}");
     assert!(update.ends_with(r#"text="@claude Please run ls and report the result, and pwd.""#), "{update}");
+    wait_for("the edited notice", || server.text("t").unwrap().contains(" --> _edited: answering the new text…_"));
     let out = reply(&dir, &url, &[&id, "Done."]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(server.text("t").unwrap().ends_with("and pwd.\n\n> **claude:** Done.\n"), "{:?}", server.text("t"));
@@ -410,4 +411,59 @@ fn replacing_the_whole_request_is_an_update_not_a_new_request() {
     assert!(update.ends_with(r#"text="Please answer this instead, @claude.""#), "{update}");
     assert!(!w.lines().iter().any(|l| l.starts_with("withdrawn ")), "{:?}", w.lines());
     assert_eq!(w.lines().iter().filter(|l| l.starts_with("request ")).count(), 1, "{:?}", w.lines());
+}
+
+#[test]
+fn the_placeholder_says_when_nobody_reads_and_status_shows_it() {
+    let server = TestServer::start();
+    server.add_note("s", "# Notes\n\n");
+    let url = format!("{}/s", server.url());
+    let dir = scratch("status");
+    let status = |dir: &Path| {
+        let out = hedgesync(dir).args(["requests", &url, "--status"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let w = watch(&dir, &url, &["--via", "main session"]);
+    w.wait_line("ready ", 1);
+    // A second listener for the same note and name is refused.
+    let out = hedgesync(&dir).args(["requests", &url]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("already serves @claude"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    server.edit("s", "# Notes\n\n@claude what now?\n");
+    let line = w.wait_line("request ", 1);
+    let id = field(&line, "id").to_owned();
+    assert!(
+        server.text("s").unwrap().contains("> **claude (main session):** <!-- hedgesync:req:"),
+        "{:?}",
+        server.text("s")
+    );
+    let st = status(&dir);
+    assert!(st.contains("listener: running on this machine (process "), "{st}");
+    assert!(st.contains(&format!("  {id}     0 min  working  \"@claude what now?\"")), "{st}");
+
+    // Ended (as Claude Code ends a monitor): the placeholder says so.
+    let pid = w.child.id().to_string();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    wait_for("the paused notice", || server.text("s").unwrap().contains(" --> _not being read right now"));
+    drop(w);
+    let st = status(&dir);
+    assert!(st.contains("listener: none on this machine"), "{st}");
+    assert!(st.contains(&format!("  {id}     0 min  paused ")), "{st}");
+
+    // Running again: working, and the reply keeps the label.
+    let w = watch(&dir, &url, &["--via", "main session"]);
+    assert_eq!(w.wait_line("ready ", 1), format!("ready note={url} name=claude waiting={id}"));
+    wait_for("working again", || server.text("s").unwrap().contains(" --> _working…_"));
+    let out = reply(&dir, &url, &[&id, "Lunch."]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(server.text("s").unwrap(), "# Notes\n\n@claude what now?\n\n> **claude (main session):** Lunch.\n");
+    assert!(status(&dir).contains("open requests: none"));
+    let out = hedgesync(&dir).args(["requests", &url, "--via", "a:b"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Invalid --via"));
 }

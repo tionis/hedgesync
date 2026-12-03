@@ -49,6 +49,8 @@ pub struct ChannelOptions {
     pub hold: Duration,
     /// Log on stderr why requests wait or are taken.
     pub debug: bool,
+    /// Who answers from where, after the name in reply quotes.
+    pub via: Option<String>,
 }
 
 struct Pending {
@@ -221,6 +223,7 @@ async fn watch(
         update: Duration::from_millis(300),
         memory: None,
         debug: options.debug,
+        via: options.via.clone(),
     });
     // Edits to a request after it was pushed reach the session too.
     let mut follow = {
