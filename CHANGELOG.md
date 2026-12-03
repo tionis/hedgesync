@@ -27,6 +27,12 @@
   against HedgeDoc 1.10.4's renderer), its image size syntax (`=200x100`)
   and Obsidian's (`|200x100`), recognizing upload URLs, and `Conventions`
   (header style and upload policy) from the server's `/config`.
+- Library: `translate`, keeping a host's form of a note (a vault's
+  `[[wikilinks]]`) and HedgeDoc's (links as URLs) in step. A `Rendering`
+  records both forms and the spans where they differ; `to_host` turns a
+  changed remote text into the host's form, keeping untouched text and
+  links exactly as the host wrote them and unrendering only changed lines.
+  For Vulcan's vault sync and the Obsidian plugin.
 - Library: `download_if_changed` (in `Api`, the blocking and the tokio
   client), a conditional download by ETag.
 

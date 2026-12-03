@@ -21,6 +21,7 @@ pub mod presence;
 pub mod session;
 pub mod socketio;
 pub mod text;
+pub mod translate;
 
 #[cfg(feature = "blocking")]
 pub mod blocking;
