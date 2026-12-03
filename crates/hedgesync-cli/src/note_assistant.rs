@@ -16,6 +16,7 @@
 //! reply to have it asked again, just works.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use hedgesync_core::presence::Cursor;
@@ -26,7 +27,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::agents::{Agent, AgentRequest};
+use crate::agents::{system_prompt, user_prompt, Agent, AgentRequest};
 
 /// A paragraph of a note (code fences kept whole), by byte offsets.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,12 +112,45 @@ fn is_reply(text: &str, name: &str) -> bool {
     rest.starts_with(&format!("**{}:**", name.to_lowercase()))
 }
 
-/// The `@name` requests in a note, and whether each is answered.
-pub fn find_requests(doc: &str, name: &str) -> Vec<Request> {
+/// Paragraphs a pattern never takes: headings, quotes (replies among
+/// them), front matter and rules, HTML comments, code.
+fn plain_paragraph(text: &str) -> bool {
+    let t = text.trim_start();
+    !(t.starts_with('#') || t.starts_with('>') || t.starts_with("---") || t.starts_with("<!--"))
+        && fence_start(text).is_none()
+}
+
+/// What makes a paragraph a request: mentioning `@name`, or, with a
+/// pattern, matching it (e.g. ending in a question mark).
+#[derive(Debug, Clone)]
+pub struct Trigger {
+    pub name: String,
+    pub pattern: Option<regex::Regex>,
+}
+
+impl Trigger {
+    pub fn mention(name: &str) -> Self {
+        Trigger { name: name.to_owned(), pattern: None }
+    }
+
+    fn takes(&self, text: &str) -> bool {
+        if fence_start(text).is_some() || is_reply(text, &self.name) {
+            return false;
+        }
+        mentions(text, &self.name) || self.pattern.as_ref().is_some_and(|p| plain_paragraph(text) && p.is_match(text))
+    }
+}
+
+/// The pattern of --questions: a paragraph ending in a question mark.
+pub const QUESTIONS: &str = r"[?？]\s*$";
+
+/// The requests in a note, and whether each is answered.
+pub fn find_requests(doc: &str, trigger: &Trigger) -> Vec<Request> {
+    let name = trigger.name.as_str();
     let all = blocks(doc);
     let mut out = Vec::new();
     for (i, b) in all.iter().enumerate() {
-        if fence_start(&b.text).is_some() || is_reply(&b.text, name) || !mentions(&b.text, name) {
+        if !trigger.takes(&b.text) {
             continue;
         }
         let answered = all.get(i + 1).is_some_and(|n| is_reply(&n.text, name));
@@ -181,6 +215,12 @@ pub fn with_placeholder(doc: &str, request_end: usize, placeholder: &str) -> Str
 
 pub struct Options {
     pub name: String,
+    /// Also take paragraphs matching this (besides `@name` mentions).
+    pub pattern: Option<regex::Regex>,
+    /// Added to the agent's system prompt; read for every request.
+    pub instructions: Option<PathBuf>,
+    /// Files put before the note in the prompt; read for every request.
+    pub context: Vec<PathBuf>,
     pub agent: Agent,
     pub url: String,
     /// Typing must pause this long before a request is taken.
@@ -250,6 +290,30 @@ impl Assistant {
         Assistant { options, ignored: HashSet::new(), spans: Vec::new(), due: None, seq: 0 }
     }
 
+    fn trigger(&self) -> Trigger {
+        Trigger { pattern: self.options.pattern.clone(), ..Trigger::mention(&self.options.name) }
+    }
+
+    /// The system prompt and prompt with --instructions and --context, read
+    /// now so edits to the files apply.
+    fn prompts(&self, req: &AgentRequest) -> Result<(Option<String>, Option<String>), String> {
+        let read = |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("Could not read {}: {e}", p.display()));
+        let system = match &self.options.instructions {
+            Some(p) => Some(format!("{}\n\n{}", system_prompt(&self.options.name), read(p)?.trim_end())),
+            None => None,
+        };
+        let prompt = if self.options.context.is_empty() {
+            None
+        } else {
+            let mut files = String::new();
+            for p in &self.options.context {
+                files.push_str(&format!("<file path=\"{}\">\n{}\n</file>\n\n", p.display(), read(p)?.trim_end()));
+            }
+            Some(format!("Context you were given (files):\n\n{files}{}", user_prompt(req)))
+        };
+        Ok((system, prompt))
+    }
+
     fn schedule(&mut self) {
         self.due = Some(Instant::now() + self.options.settle);
     }
@@ -315,9 +379,8 @@ impl Assistant {
             return Ok(None);
         }
         let doc = live.text().to_owned();
-        let Some(request) = find_requests(&doc, &self.options.name)
-            .into_iter()
-            .find(|r| !r.answered && !self.ignored.contains(&r.text))
+        let Some(request) =
+            find_requests(&doc, &self.trigger()).into_iter().find(|r| !r.answered && !self.ignored.contains(&r.text))
         else {
             return Ok(None);
         };
@@ -337,7 +400,7 @@ impl Assistant {
         live.flush(FLUSH).await?;
         report(Report::Asked { request: request.text.clone(), user: user.clone() });
 
-        let req = AgentRequest {
+        let mut req = AgentRequest {
             note: live.text().to_owned(),
             url: self.options.url.clone(),
             request: request.text.clone(),
@@ -346,11 +409,15 @@ impl Assistant {
             system: None,
             prompt: None,
         };
+        let prompts = self.prompts(&req);
         let (tx, chunks) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let agent = self.options.agent.clone();
         let token = cancel.clone();
-        let task = tokio::spawn(async move { agent.answer(&req, token, tx).await });
+        let task = tokio::spawn(async move {
+            (req.system, req.prompt) = prompts?;
+            agent.answer(&req, token, tx).await
+        });
         Ok(Some(Answering {
             marker,
             request: request.text,
@@ -370,11 +437,10 @@ impl Assistant {
         stop: CancellationToken,
         report: &mut dyn FnMut(Report),
     ) -> hedgesync_core::Result<Ended> {
-        let name = self.options.name.clone();
         if self.options.answer_existing {
             self.schedule();
         } else {
-            for r in find_requests(live.text(), &name) {
+            for r in find_requests(live.text(), &self.trigger()) {
                 if !r.answered {
                     self.ignored.insert(r.text);
                 }
@@ -467,13 +533,22 @@ mod tests {
     #[test]
     fn finds_requests() {
         let doc = "# Plan\n\n@claude summarise\nthis\n\n> **claude:** done\n\nmail@claude.com\n\n```\n@claude in code\n\n```\n\nAsk @Claude-bot or @CLAUDE again";
-        let r = find_requests(doc, "claude");
+        let r = find_requests(doc, &Trigger::mention("claude"));
         assert_eq!(r.len(), 2, "{r:?}");
         assert_eq!(r[0].text, "@claude summarise\nthis");
         assert!(r[0].answered);
         assert_eq!(&doc[r[0].start..r[0].end], r[0].text);
         assert_eq!(r[1].text, "Ask @Claude-bot or @CLAUDE again");
         assert!(!r[1].answered);
+    }
+
+    #[test]
+    fn finds_questions() {
+        let trigger = Trigger { name: "ai".into(), pattern: Some(regex::Regex::new(QUESTIONS).unwrap()) };
+        let doc = "# Why?\n\nWhat changed?\n\n> **ai:** This.\n\nA statement.\n\nIs this new? \n\n> a quote?\n\n```\ncode?\n```\n\nNot a question? No.\n\n@ai summarise";
+        let r = find_requests(doc, &trigger);
+        let texts: Vec<_> = r.iter().map(|r| (r.text.as_str(), r.answered)).collect();
+        assert_eq!(texts, [("What changed?", true), ("Is this new? ", false), ("@ai summarise", false)]);
     }
 
     #[test]

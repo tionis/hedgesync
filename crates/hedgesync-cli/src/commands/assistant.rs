@@ -1,6 +1,7 @@
 //! assistant: answer `@name ...` requests in a note with an agent of your
 //! choice.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Args;
@@ -9,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agents::{seconds, AgentArgs};
 use crate::context::{note_arg, Context};
 use crate::error::{CliError, Result};
-use crate::note_assistant::{Assistant as Runner, Ended, Options, Report};
+use crate::note_assistant::{Assistant as Runner, Ended, Options, Report, QUESTIONS};
 
 /// Answer @mentions in a note with an AI agent (any CLI or API)
 #[derive(Args)]
@@ -24,6 +25,14 @@ request as a quote, with the assistant's cursor following along:
 The agent sees the whole note, so follow-up questions work. A request is
 answered when a reply quote follows it: delete the reply to ask again.
 Requests already in the note at start are left alone (--answer-existing).
+With --questions (or --match <regex>), paragraphs ending in a question mark
+are requests too, no mention needed; headings, quotes and code never are.
+A longer --settle (e.g. 5) gives you time to keep writing.
+
+PROJECT CONTEXT:
+  --instructions <file>   Your rules for the agent, added to its system prompt
+  --context <file>        Files the agent reads before the note (repeatable)
+Both are read again for every request, so edits apply at once.
 
 AGENTS:
   --agent claude          Claude Code (claude -p), name \"claude\"
@@ -45,7 +54,16 @@ EXAMPLES:
   hedgesync assistant https://md.example.com/abc --agent claude --model haiku
   hedgesync assistant https://md.example.com/abc --api https://openrouter.ai/api/v1 \\
     --model anthropic/claude-sonnet-4.5 --api-key-env OPENROUTER_API_KEY --name ai
-  hedgesync assistant https://md.example.com/abc --agent ollama:llama3.2 --allow alice")]
+  hedgesync assistant https://md.example.com/abc --agent ollama:llama3.2 --allow alice
+  hedgesync assistant https://md.example.com/abc --agent claude --no-tools --model sonnet \\
+    --questions --settle 5 --instructions rules.md --context plan.md --context notes/*.md
+
+KEEPING IT RUNNING:
+  It runs until stopped and reconnects on its own. To keep it running after
+  the terminal (or the agent session that started it) closes, on Linux:
+    systemd-run --user --unit hedgesync-assistant hedgesync assistant <url> ...
+    journalctl --user -u hedgesync-assistant -f      # its log
+    systemctl --user stop hedgesync-assistant")]
 pub struct Assistant {
     /// The note to watch
     url: String,
@@ -63,6 +81,25 @@ pub struct Assistant {
     /// Also answer requests already in the note
     #[arg(long)]
     answer_existing: bool,
+    /// Also take paragraphs matching this regular expression as requests
+    /// (besides @<name> mentions)
+    #[arg(long, value_name = "REGEX", conflicts_with = "questions")]
+    r#match: Option<String>,
+    /// Also answer paragraphs ending in a question mark (--match '[?？]\s*$')
+    #[arg(long)]
+    questions: bool,
+    /// Add this file's text to the agent's instructions (its system prompt);
+    /// read for every request
+    #[arg(long, value_name = "FILE")]
+    instructions: Option<PathBuf>,
+    /// Give the agent this file before the note (repeatable; read for every
+    /// request, so edits apply)
+    #[arg(long, value_name = "FILE")]
+    context: Vec<PathBuf>,
+    /// Run --agent claude without tools or MCP servers (only answers from
+    /// what it is given)
+    #[arg(long)]
+    no_tools: bool,
 }
 
 const USAGE: &str = "hedgesync assistant <url> (--agent <preset | command> | --api <url> --model <m>)";
@@ -70,7 +107,23 @@ const USAGE: &str = "hedgesync assistant <url> (--agent <preset | command> | --a
 impl Assistant {
     pub fn run(self, ctx: &Context) -> Result<()> {
         let note = note_arg(&self.url)?;
-        let choice = self.agent.choose(USAGE, 300.0, false, None)?;
+        if self.no_tools && self.agent.agent.as_deref() != Some("claude") {
+            return Err(CliError::new("--no-tools is for --agent claude")
+                .hint("Other agents run as you configure them: pass their own options in --agent \"<command>\""));
+        }
+        let choice = self.agent.choose(USAGE, 300.0, self.no_tools, None)?;
+        let pattern = match (self.questions, &self.r#match) {
+            (true, _) => Some(QUESTIONS.to_owned()),
+            (false, m) => m.clone(),
+        };
+        let pattern = pattern
+            .map(|p| regex::Regex::new(&p).map_err(|e| CliError::new(format!("Invalid --match: {e}"))))
+            .transpose()?;
+        for f in self.instructions.iter().chain(&self.context) {
+            if let Err(e) = std::fs::read_to_string(f) {
+                return Err(CliError::new(format!("Could not read {}: {e}", f.display())));
+            }
+        }
         let name = self.name.clone().unwrap_or_else(|| choice.preset_name.clone().unwrap_or_else(|| "ai".into()));
         if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
             return Err(CliError::new(format!("Invalid name \"{name}\" (letters, digits, _ and - only)")));
@@ -91,6 +144,9 @@ impl Assistant {
             }
             let mut runner = Runner::new(Options {
                 name: name.clone(),
+                pattern,
+                instructions: self.instructions.clone(),
+                context: self.context.clone(),
                 agent: choice.agent,
                 url: note.url(),
                 settle,

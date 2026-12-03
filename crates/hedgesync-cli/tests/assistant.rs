@@ -109,3 +109,36 @@ fn allow_ignores_others_and_failures_are_written() {
     wait_for("the error", || server.text("b").unwrap().contains("> **bot:** ⚠ The agent"));
     assert!(server.text("b").unwrap().contains("exit code 2: oops"));
 }
+
+#[test]
+fn questions_with_instructions_and_context() {
+    let server = TestServer::start();
+    server.add_note("q", "# Meeting\n\nAn old question?\n");
+    let url = format!("{}/q", server.url());
+    let dir = std::env::temp_dir().join(format!("hedgesync-assistant-context-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (rules, plan) = (dir.join("rules.md"), dir.join("plan.md"));
+    std::fs::write(&rules, "Answer in German.").unwrap();
+    std::fs::write(&plan, "The deadline is Friday.").unwrap();
+    // The agent answers with what it was given, minus the note.
+    let agent = r#"grep -c -e 'Answer in German.' -e 'The deadline is Friday.' -e 'path=".*plan.md"' | tr -d '\n'"#;
+    let _assistant = start(
+        &url,
+        &[
+            "--agent",
+            agent,
+            "--questions",
+            "--instructions",
+            rules.to_str().unwrap(),
+            "--context",
+            plan.to_str().unwrap(),
+        ],
+    );
+    server.edit("q", "# Meeting\n\nAn old question?\n\n## When?\n\nWhen is the deadline?\n\nNo question.");
+    wait_for("the answer", || server.text("q").unwrap().contains("> **ai:** 3"));
+    assert_eq!(
+        server.text("q").unwrap(),
+        "# Meeting\n\nAn old question?\n\n## When?\n\nWhen is the deadline?\n\n> **ai:** 3\n\nNo question."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -384,6 +384,23 @@ hedgesync assistant https://md.example.com/abc --api https://openrouter.ai/api/v
 Everyone who can edit the note can use your agent (and your API credits);
 `--allow <user>` limits it to these display names.
 
+`--questions` answers every paragraph that ends in a question mark, no
+mention needed (`--match <regex>` for other patterns). `--instructions
+<file>` adds your rules to the agent's system prompt and `--context <file>`
+(repeatable) gives it project files before the note; both are read again
+for each request. `--no-tools` runs Claude Code with no tools, so it only
+answers from what it is given:
+
+```sh
+hedgesync assistant https://md.example.com/abc --agent claude --no-tools --model sonnet \
+  --questions --settle 5 --instructions rules.md --context plan.md --allow Alice
+```
+
+It runs until stopped and reconnects on its own. To keep it running after
+the terminal closes: `systemd-run --user --unit hedgesync-assistant
+hedgesync assistant <url> ...` (log: `journalctl --user -u
+hedgesync-assistant -f`).
+
 ## A shared terminal
 
 `hedgesync terminal <url>` turns a code block in the note into a shell

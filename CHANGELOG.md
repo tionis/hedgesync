@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `assistant --questions` answers paragraphs that end in a question mark,
+  no `@name` needed; `--match <regex>` takes paragraphs matching any
+  pattern. Headings, quotes and code are never taken.
+- `assistant --instructions <file>` adds your rules to the agent's system
+  prompt, and `--context <file>` (repeatable) gives it files before the
+  note, both read again for every request: project context without a
+  wrapper script. `--no-tools` runs `--agent claude` without tools or MCP
+  servers.
+- `hedgesync help assistant` shows how to keep it running with
+  `systemd-run --user`.
+
 ## 3.1.0 (2026-12-03)
 
 ### Added
