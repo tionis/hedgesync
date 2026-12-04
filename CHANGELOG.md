@@ -4,6 +4,17 @@
 
 ### Added
 
+- `hedgesync-core`: `links`, the translation of links between an
+  Obsidian-style vault and HedgeDoc that Vulcan's routes use (wikilinks and
+  relative links to bound notes become note URLs, heading links get
+  HedgeDoc's anchors, embedded files their upload, and HedgeDoc's links come
+  back in the vault's style), over a `LinkHost` the host implements; and
+  `diff_rendering` / `agree` for pairs whose forms differ otherwise.
+  `markdown::heading_ids` gives the ids of a note's headings from their
+  texts.
+- WASM: `render_links`, `pull_links`, `agree_links` and `embedded_files`
+  run that translation for JavaScript hosts (the Obsidian plugin), with the
+  vault described by an object of callbacks.
 - `hedgesync-core`: `Api::download_upload` fetches a file under the
   server's `/uploads/` by name (with a size limit), for hosts that pull a
   note's images. The test server serves uploads and can be seeded with

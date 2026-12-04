@@ -181,6 +181,14 @@ pub fn headings(doc: &str, style: HeaderStyle) -> Vec<Heading> {
     found.into_iter().zip(ids).map(|((level, text, line), id)| Heading { level, text, id, line }).collect()
 }
 
+/// The ids HedgeDoc gives headings with these Markdown texts, in this order
+/// in one note (for a host that knows a note's headings but not its text).
+pub fn heading_ids(texts: &[String], style: HeaderStyle) -> Vec<String> {
+    let mut ids: Vec<String> = texts.iter().map(|text| heading_id(text, style)).collect();
+    unique_ids(&mut ids, style);
+    ids
+}
+
 /// Make ids unique the way HedgeDoc does after rendering a whole note.
 fn unique_ids(ids: &mut [String], style: HeaderStyle) {
     if style == HeaderStyle::Gfm {

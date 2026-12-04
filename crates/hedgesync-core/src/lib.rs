@@ -13,6 +13,7 @@ pub mod cookie_store;
 pub mod diff;
 mod doc;
 pub mod error;
+pub mod links;
 pub mod markdown;
 pub mod merge;
 pub mod note_ref;

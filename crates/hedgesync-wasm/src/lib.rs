@@ -394,3 +394,140 @@ pub fn api_result(call: &str, status: u16, headers: &str, body: &[u8]) -> Result
     let response = HttpResponse { status, headers, body: body.to_vec() };
     Ok(CallSpec::parse(call)?.run(Some(&response))?.to_string())
 }
+
+// ---------------------------------------------------------------------------
+// Links: the same translation Vulcan's routes use (`hedgesync_core::links`),
+// over a vault the host describes through callbacks.
+
+#[wasm_bindgen]
+extern "C" {
+    /// The host's vault, as an object with these methods (see
+    /// `hedgesync_core::links::LinkHost`): `resolve(source, target, wiki)`,
+    /// `noteUrl(path)`, `noteFor(noteId)`, `headingTexts(path)` (a JSON
+    /// array of strings, or null), `linkTarget(source, path)`, `style()`
+    /// (`wikilink` or `markdown`), `uploadUrl(path)`, `uploadFile(source,
+    /// url)`. Lookups answer null or undefined for "none".
+    pub type LinkHostJs;
+
+    #[wasm_bindgen(method)]
+    fn resolve(this: &LinkHostJs, source: &str, target: &str, wiki: bool) -> Option<String>;
+    #[wasm_bindgen(method, js_name = noteUrl)]
+    fn note_url(this: &LinkHostJs, path: &str) -> Option<String>;
+    #[wasm_bindgen(method, js_name = noteFor)]
+    fn note_for(this: &LinkHostJs, note_id: &str) -> Option<String>;
+    #[wasm_bindgen(method, js_name = headingTexts)]
+    fn heading_texts(this: &LinkHostJs, path: &str) -> Option<String>;
+    #[wasm_bindgen(method, js_name = linkTarget)]
+    fn link_target(this: &LinkHostJs, source: &str, path: &str) -> String;
+    #[wasm_bindgen(method)]
+    fn style(this: &LinkHostJs) -> String;
+    #[wasm_bindgen(method, js_name = uploadUrl)]
+    fn upload_url(this: &LinkHostJs, path: &str) -> Option<String>;
+    #[wasm_bindgen(method, js_name = uploadFile)]
+    fn upload_file(this: &LinkHostJs, source: &str, url: &str) -> Option<String>;
+}
+
+impl hedgesync_core::links::LinkHost for LinkHostJs {
+    fn resolve(&self, source: &str, target: &str, wiki: bool) -> Option<String> {
+        LinkHostJs::resolve(self, source, target, wiki)
+    }
+    fn note_url(&self, path: &str) -> Option<String> {
+        LinkHostJs::note_url(self, path)
+    }
+    fn note_for(&self, note_id: &str) -> Option<String> {
+        LinkHostJs::note_for(self, note_id)
+    }
+    fn heading_texts(&self, path: &str) -> Option<Vec<String>> {
+        serde_json::from_str(&LinkHostJs::heading_texts(self, path)?).ok()
+    }
+    fn link_target(&self, source: &str, path: &str) -> String {
+        LinkHostJs::link_target(self, source, path)
+    }
+    fn style(&self) -> hedgesync_core::links::LinkStyle {
+        match LinkHostJs::style(self).as_str() {
+            "markdown" => hedgesync_core::links::LinkStyle::Markdown,
+            _ => hedgesync_core::links::LinkStyle::Wikilink,
+        }
+    }
+    fn upload_url(&self, path: &str) -> Option<String> {
+        LinkHostJs::upload_url(self, path)
+    }
+    fn upload_file(&self, source: &str, url: &str) -> Option<String> {
+        LinkHostJs::upload_file(self, source, url)
+    }
+}
+
+/// `{"serverUrl","headerStyle"?}`: the server (normalized) and its
+/// `linkifyHeaderStyle`.
+fn link_options(options: &str) -> Result<(String, hedgesync_core::markdown::HeaderStyle), JsError> {
+    let v: Value = serde_json::from_str(options).map_err(|e| JsError::new(&format!("bad options: {e}")))?;
+    let server = v["serverUrl"].as_str().ok_or_else(|| JsError::new("options need a serverUrl"))?;
+    let server = hedgesync_core::note_ref::normalize_server_url(server).map_err(|e| JsError::new(&e.to_string()))?;
+    let style = v["headerStyle"].as_str().and_then(hedgesync_core::markdown::HeaderStyle::parse).unwrap_or_default();
+    Ok((server, style))
+}
+
+/// A pair from [`render_links`] or [`agree_links`]; opaque to the host
+/// (its offsets are UTF-8 bytes).
+fn parse_pair(pair: &str) -> Result<hedgesync_core::translate::Rendering, JsError> {
+    let v: Value = serde_json::from_str(pair).map_err(|e| JsError::new(&format!("bad pair: {e}")))?;
+    let text = |k: &str| v[k].as_str().map(str::to_owned).ok_or_else(|| JsError::new("bad pair"));
+    let spans = serde_json::from_value(v["spans"].clone()).map_err(|e| JsError::new(&format!("bad pair: {e}")))?;
+    hedgesync_core::translate::Rendering::from_parts(text("host")?, text("remote")?, spans)
+        .map_err(|e| JsError::new(&format!("bad pair: {e}")))
+}
+
+fn pair_json(pair: &hedgesync_core::translate::Rendering) -> Value {
+    json!({ "host": pair.host(), "remote": pair.remote(), "spans": pair.spans() })
+}
+
+/// The host body `body` of the note `path` as HedgeDoc should hold it:
+/// `{"remote","pair","warnings"}`, where `pair` is to be kept (as the
+/// string it is) for [`pull_links`] once HedgeDoc holds `remote`.
+#[wasm_bindgen]
+pub fn render_links(host: &LinkHostJs, options: &str, path: &str, body: &str) -> Result<String, JsError> {
+    let (server_url, header_style) = link_options(options)?;
+    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    let (rendering, warnings) = links.render(path, body);
+    Ok(json!({ "remote": rendering.remote(), "pair": pair_json(&rendering).to_string(), "warnings": warnings })
+        .to_string())
+}
+
+/// HedgeDoc's new text `remote` in host terms, from the pair both sides
+/// last agreed on: untouched text comes back as the host wrote it, and only
+/// changed text is unrendered.
+#[wasm_bindgen]
+pub fn pull_links(host: &LinkHostJs, options: &str, path: &str, pair: &str, remote: &str) -> Result<String, JsError> {
+    let (server_url, header_style) = link_options(options)?;
+    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    let pair = if pair.is_empty() { hedgesync_core::translate::Rendering::default() } else { parse_pair(pair)? };
+    if pair.remote() == remote {
+        return Ok(pair.host().to_owned());
+    }
+    Ok(pair.to_host(remote, |text| links.unrender(path, remote, text)))
+}
+
+/// The pair of the host text `host_text` and HedgeDoc's `remote` agreed on
+/// now (after a pull, a push or a merge), as a string to keep.
+#[wasm_bindgen]
+pub fn agree_links(
+    host: &LinkHostJs,
+    options: &str,
+    path: &str,
+    host_text: &str,
+    remote: &str,
+) -> Result<String, JsError> {
+    let (server_url, header_style) = link_options(options)?;
+    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    let (rendering, _) = links.render(path, host_text);
+    Ok(pair_json(&hedgesync_core::links::agree(rendering, host_text, remote)).to_string())
+}
+
+/// The files other than notes that `body` embeds, as a JSON array of vault
+/// paths (to upload before rendering).
+#[wasm_bindgen]
+pub fn embedded_files(host: &LinkHostJs, options: &str, path: &str, body: &str) -> Result<String, JsError> {
+    let (server_url, header_style) = link_options(options)?;
+    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    Ok(json!(links.embedded_files(path, body)).to_string())
+}
