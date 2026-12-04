@@ -46,9 +46,18 @@ local actions = {
     vim.api.nvim_buf_set_text(buf, row, col, row, col, { "ins", "ert" })
   end,
 }
-for _ = 1, tonumber(env.STEPS) do
-  actions[math.random(#actions)]()
-  vim.wait(math.random(0, 8))
+local ran, err = pcall(function()
+  for _ = 1, tonumber(env.STEPS) do
+    actions[math.random(#actions)]()
+    vim.wait(math.random(0, 8))
+  end
+end)
+if not ran then
+  -- Keep the plugin's messages (why the buffer became read-only, say).
+  local s = hs.session(buf)
+  local state = s and ("state=" .. tostring(s.state) .. " closed=" .. tostring(s.closed)) or "no session"
+  local log = io.open(env.LOG, "w"); log:write(state .. "\n" .. table.concat(notes, "\n")); log:close()
+  error(err)
 end
 vim.wait(60000, function() return vim.uv.fs_stat(env.DONE) ~= nil end, 20)
 vim.wait(1500)

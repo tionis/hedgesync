@@ -117,9 +117,9 @@ fn session(nvim: &Path, seed: u64, steps: usize, remote_edits: usize) {
     child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
     let errors: Vec<&str> =
         stderr.lines().filter(|l| l.contains("Error") || l.contains("stack traceback") || l.contains("E5")).collect();
-    assert!(status.success() && errors.is_empty(), "seed {seed}: {status} {errors:?}");
-    let editor = std::fs::read_to_string(file("out")).unwrap();
     let notes = std::fs::read_to_string(file("log")).unwrap_or_default();
+    assert!(status.success() && errors.is_empty(), "seed {seed}: {status} {errors:?}\nplugin: {notes}");
+    let editor = std::fs::read_to_string(file("out")).unwrap();
     assert!(
         !notes.contains("resync") && !notes.contains("could not apply") && !notes.contains("bridge exited"),
         "seed {seed}: {notes}"
