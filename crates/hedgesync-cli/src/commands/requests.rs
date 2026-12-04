@@ -127,7 +127,8 @@ pub struct Requests {
 }
 
 /// The lock a running `requests` holds, per note and name, so `--status`
-/// can tell whether one runs here. It holds the process id.
+/// can tell whether one runs here (its process id is in a `.pid` file
+/// beside it).
 fn lock_path(url: &str, name: &str) -> Option<PathBuf> {
     let dir = crate::note_cache::path()?.parent()?.join("requests");
     let hash = Sha256::digest(format!("{url}\n{}", name.to_lowercase()).as_bytes());
@@ -138,21 +139,19 @@ fn lock_path(url: &str, name: &str) -> Option<PathBuf> {
 /// Takes the lock (None if another process holds it, or it cannot be made).
 fn take_lock(path: &std::path::Path) -> Option<std::fs::File> {
     std::fs::create_dir_all(path.parent()?).ok()?;
-    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(path).ok()?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
     file.try_lock().ok()?;
-    use std::io::{Seek, Write};
-    let _ = file.set_len(0);
-    let _ = file.rewind();
-    let _ = write!(file, "{}", std::process::id());
+    // Beside it: on Windows a locked file cannot be read by others.
+    let _ = std::fs::write(path.with_extension("pid"), std::process::id().to_string());
     Some(file)
 }
 
 /// Whether a listener holds the lock, and its process id.
 fn lock_holder(path: &std::path::Path) -> Option<String> {
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(path).ok()?;
+    let file = std::fs::OpenOptions::new().write(true).open(path).ok()?;
     match file.try_lock() {
         Ok(()) => None,
-        Err(_) => Some(std::fs::read_to_string(path).unwrap_or_default().trim().to_owned()),
+        Err(_) => Some(std::fs::read_to_string(path.with_extension("pid")).unwrap_or_default().trim().to_owned()),
     }
 }
 

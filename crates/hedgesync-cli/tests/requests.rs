@@ -448,18 +448,24 @@ fn the_placeholder_says_when_nobody_reads_and_status_shows_it() {
     assert!(st.contains("connected: \"Guest "), "{st}");
     assert!(st.contains(&format!("  {id}     0 min  working  \"@claude what now?\"")), "{st}");
 
-    // Ended (as Claude Code ends a monitor): the placeholder says so.
-    let pid = w.child.id().to_string();
-    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
-    wait_for("the paused notice", || server.text("s").unwrap().contains(" --> _not being read right now"));
+    // Ended by a signal (SIGTERM, as supervisors end it): the placeholder
+    // says so. Elsewhere, killed: it says "working…" still.
+    #[cfg(unix)]
+    {
+        let pid = w.child.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        wait_for("the paused notice", || server.text("s").unwrap().contains(" --> _not being read right now"));
+    }
     drop(w);
     let st = status(&dir);
     assert!(st.contains("listener: none on this machine"), "{st}");
+    #[cfg(unix)]
     assert!(st.contains(&format!("  {id}     0 min  paused ")), "{st}");
 
     // Running again: working, and the reply keeps the label.
     let w = watch(&dir, &url, &["--via", "main session"]);
     assert_eq!(w.wait_line("ready ", 1), format!("ready note={url} name=claude waiting={id}"));
+    #[cfg(unix)]
     wait_for("working again", || server.text("s").unwrap().contains(" --> _working…_"));
     let out = reply(&dir, &url, &[&id, "Lunch."]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
