@@ -306,7 +306,13 @@ fn plugin_arguments_start_the_server() {
     let server = TestServer::start();
     server.add_note("p", "x");
     let url = format!("{}/p", server.url());
-    let args = plugin_args(&[("channel_note", &url), ("channel_allow", "Alice"), ("channel_questions", "yes")]);
+    let args = plugin_args(&[
+        ("channel_note", &url),
+        ("channel_allow", "Alice"),
+        ("channel_questions", "yes"),
+        ("channel_hold", "20"),
+        ("channel_via", "main session"),
+    ]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mcp = Mcp::start(&args, None);
     assert_eq!(mcp.init["capabilities"]["experimental"], json!({ "claude/channel": {} }));

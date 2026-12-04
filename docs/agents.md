@@ -288,7 +288,8 @@ claude --dangerously-load-development-channels server:hedgesync
 
 `hedgesync agent config claude --channel <url> --allow <name>` prints both
 commands. With the Claude Code plugin, set the plugin's channel options
-(the note, your HedgeDoc name, and whether questions count) when you enable
+(the note, your HedgeDoc name, whether questions count, how long to wait
+while you type, and a label for answers) when you enable
 it or with `/plugin`, and start Claude Code with
 `claude --dangerously-load-development-channels plugin:hedgesync@hedgesync`.
 The flag is needed for every session: Claude Code has no setting that turns

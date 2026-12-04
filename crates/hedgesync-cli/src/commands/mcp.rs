@@ -131,9 +131,10 @@ pub struct Mcp {
     settle: Option<f64>,
     /// With --channel: pause in typing, in seconds, needed while a request
     /// may be unfinished: its author's cursor is still in it, or (without
-    /// cursor) it does not end like a sentence (default 15)
+    /// cursor) it does not end like a sentence (default 15; empty: the
+    /// default)
     #[arg(long, value_name = "SECONDS", requires = "channel")]
-    hold: Option<f64>,
+    hold: Option<String>,
     /// With --channel: log on stderr (the MCP server log), one line per
     /// decision, why a request waits or is taken
     #[arg(long, requires = "channel")]
@@ -228,7 +229,16 @@ impl Mcp {
             allow: (!allow.is_empty()).then_some(allow),
             pattern,
             settle: seconds(self.settle, 2.0, "--settle")?,
-            hold: seconds(self.hold, 15.0, "--hold")?,
+            hold: seconds(
+                self.hold
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse::<f64>().map_err(|_| CliError::new(format!("--hold takes seconds, not \"{s}\""))))
+                    .transpose()?,
+                15.0,
+                "--hold",
+            )?,
             debug: self.debug,
             via,
         })

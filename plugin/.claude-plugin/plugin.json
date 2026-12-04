@@ -50,7 +50,9 @@
         "${user_config.channel_note}",
         "--allow",
         "${user_config.channel_allow}",
-        "--questions=${user_config.channel_questions}"
+        "--questions=${user_config.channel_questions}",
+        "--hold=${user_config.channel_hold}",
+        "--via=${user_config.channel_via}"
       ]
     }
   },
@@ -80,6 +82,18 @@
             "yes"
           ],
           "default": "no"
+        },
+        "channel_hold": {
+          "type": "string",
+          "title": "Wait while typing (seconds)",
+          "description": "How long typing must pause before a request is taken while its author's cursor is still in it (or, without a cursor, while it does not end like a sentence). Empty: 15. Moving the cursor elsewhere sends it after 2 s.",
+          "default": ""
+        },
+        "channel_via": {
+          "type": "string",
+          "title": "Label for answers",
+          "description": "Shown after the name in reply quotes, e.g. main session gives > **claude (main session):**. Empty: no label.",
+          "default": ""
         }
       }
     }

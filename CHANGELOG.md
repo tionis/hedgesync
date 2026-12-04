@@ -43,6 +43,8 @@
   not being read) with a `stopped` line: Claude Code kills an expired
   monitor's command outright, so `--for 29` under a 30-minute monitor
   stops cleanly first.
+- The Claude Code plugin's channel options include the wait while typing
+  (`--hold`) and a label for answers (`--via`).
 - `hedgesync requests <url> --status` lists the open requests with age,
   state and text, who is connected, and whether a listener runs on this
   machine; a second `requests` for the same note and name is refused.
