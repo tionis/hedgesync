@@ -373,8 +373,11 @@ placeholder carries the request's id, so the note itself is the state.
   to go by, `--hold` applies until the paragraph ends like a sentence (`.`,
   `?`, `!`, `:`, a closing bracket or quote): when the author's editor has
   lost focus (HedgeDoc drops the cursor when they switch windows), they
-  left the note, hedgesync cannot match them to a connection by display
-  name, or the text came through the API.
+  left the note, or the text came through the API. The author's
+  connections are found by account for signed-in users (so two people
+  with the same display name are told apart, and all of one person's tabs
+  count), by connection for guests who wrote while hedgesync watched, and
+  by display name only for older text whose account is unknown.
 - **Why it waited.** `--debug` logs on stderr, one line per decision, why a
   request waits or was taken, with the author's connections and cursor
   lines as HedgeDoc reports them and the pause needed:

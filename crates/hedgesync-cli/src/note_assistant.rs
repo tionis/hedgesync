@@ -586,11 +586,42 @@ pub enum Report {
     AgentError(String),
 }
 
+/// Who wrote something: the display name, and what tells them apart more
+/// surely than it: the account (signed-in users), or else the connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Writer {
+    pub name: Option<String>,
+    pub account: Option<String>,
+    pub connection: Option<String>,
+}
+
+impl Writer {
+    /// Whoever is behind a connection.
+    pub fn of(user: &hedgesync_core::presence::User) -> Writer {
+        Writer { name: user.name.clone(), account: user.user_id.clone(), connection: Some(user.id.clone()) }
+    }
+
+    /// Whether connection `user` is this writer: by account if known, else
+    /// by connection, else by display name.
+    pub fn is(&self, user: &hedgesync_core::presence::User) -> bool {
+        if let Some(account) = &self.account {
+            return user.user_id.as_ref() == Some(account);
+        }
+        if let Some(connection) = &self.connection {
+            return &user.id == connection;
+        }
+        match (&self.name, &user.name) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
+    }
+}
+
 /// An insertion, in UTF-16 units of the current text.
 struct Span {
     start: usize,
     end: usize,
-    user: Option<String>,
+    user: Option<Writer>,
 }
 
 /// Who wrote which part of the note: the server's authorship at connect
@@ -611,8 +642,10 @@ impl Authorship {
         let spans = known
             .into_iter()
             .filter_map(|s| {
-                let user = name(s.user_id.as_deref()?).filter(|n| !n.is_empty())?;
-                Some(Span { start: s.start, end: s.end, user: Some(user) })
+                let id = s.user_id.clone()?;
+                let user = name(&id).filter(|n| !n.is_empty())?;
+                let writer = Writer { name: Some(user), account: Some(id), connection: None };
+                Some(Span { start: s.start, end: s.end, user: Some(writer) })
             })
             .collect();
         Authorship { spans }
@@ -627,7 +660,7 @@ impl Authorship {
     }
 
     /// Someone's change: what it inserts is theirs.
-    pub fn record(&mut self, user: Option<String>, op: &TextOperation) {
+    pub fn record(&mut self, user: Option<Writer>, op: &TextOperation) {
         self.transform(op);
         let mut index = 0;
         for o in op.ops() {
@@ -647,13 +680,18 @@ impl Authorship {
     }
 
     /// Who last wrote in [start, end) (UTF-16 units).
-    pub fn author_of(&self, start: usize, end: usize) -> Option<String> {
+    pub fn writer_of(&self, start: usize, end: usize) -> Option<Writer> {
         self.spans.iter().rev().find(|s| s.end > start && s.start < end).and_then(|s| s.user.clone())
     }
 
     /// Who last wrote in the byte range [start, end) of `doc`.
+    pub fn writer_in(&self, doc: &str, start: usize, end: usize) -> Option<Writer> {
+        self.writer_of(utf16_len(&doc[..start]), utf16_len(&doc[..end]))
+    }
+
+    /// The name of who last wrote in the byte range [start, end) of `doc`.
     pub fn author_in(&self, doc: &str, start: usize, end: usize) -> Option<String> {
-        self.author_of(utf16_len(&doc[..start]), utf16_len(&doc[..end]))
+        self.writer_in(doc, start, end).and_then(|w| w.name)
     }
 }
 
@@ -756,7 +794,7 @@ impl Assistant {
     /// `--debug`). Their cursor counts only where they are connected and
     /// their editor has focus (HedgeDoc drops the cursor on blur): else
     /// Unknown, as when the names do not match.
-    fn cursor_at(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> (CursorAt, String) {
+    fn cursor_at(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&Writer>) -> (CursorAt, String) {
         let first = doc[..block.start].matches('\n').count() as u32;
         let last = first + block.text.matches('\n').count() as u32;
         let lines =
@@ -774,12 +812,18 @@ impl Assistant {
         let Some(author) = author else {
             return (CursorAt::Unknown, format!("author unknown; request at {lines}"));
         };
-        let theirs: Vec<_> =
-            others.iter().filter(|u| u.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(author))).collect();
+        let theirs: Vec<_> = others.iter().filter(|u| author.is(u)).collect();
         if theirs.is_empty() {
             let list = others.iter().map(seen).collect::<Vec<_>>().join(", ");
             let list = if list.is_empty() { "nobody".into() } else { list };
-            return (CursorAt::Unknown, format!("author not connected by that name; connected: {list}"));
+            let by = if author.account.is_some() {
+                "with that account"
+            } else if author.connection.is_some() {
+                "on that connection"
+            } else {
+                "by that name"
+            };
+            return (CursorAt::Unknown, format!("author not connected {by}; connected: {list}"));
         }
         let detail =
             format!("request at {lines}; author: {}", theirs.iter().map(|u| seen(u)).collect::<Vec<_>>().join(", "));
@@ -797,7 +841,13 @@ impl Assistant {
 
     /// How long typing must have paused before `block` counts as written,
     /// and why.
-    fn pause_needed(&self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> (Duration, String) {
+    fn pause_needed(
+        &self,
+        live: &AsyncSession,
+        doc: &str,
+        block: &Block,
+        author: Option<&Writer>,
+    ) -> (Duration, String) {
         let hold = self.options.hold.max(self.options.settle);
         let (at, detail) = self.cursor_at(live, doc, block, author);
         let finished = looks_finished(&block.text);
@@ -811,7 +861,7 @@ impl Assistant {
     }
 
     /// Whether `block` is written: else when to look again.
-    fn ready(&mut self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&str>) -> bool {
+    fn ready(&mut self, live: &AsyncSession, doc: &str, block: &Block, author: Option<&Writer>) -> bool {
         let (needed, why) = self.pause_needed(live, doc, block, author);
         let paused = Instant::now().duration_since(self.changed);
         let ready = paused >= needed;
@@ -820,7 +870,7 @@ impl Assistant {
                 "{} {} by {}: {why}; needs a {:.1}s pause",
                 if ready { "taken" } else { "waiting" },
                 crate::event_line::quote(&crate::event_line::cut(&block.text, 60).0),
-                crate::event_line::quote(author.unwrap_or("?")),
+                crate::event_line::quote(author.and_then(|w| w.name.as_deref()).unwrap_or("?")),
                 needed.as_secs_f64(),
             );
             if self.last_trace.as_deref() != Some(state.as_str()) {
@@ -921,8 +971,9 @@ impl Assistant {
                     }
                 }
                 Some(b) if r.fp.as_deref().is_some_and(|fp| fp != text_fp(&b.text)) => {
-                    let user = self.authors.author_in(&doc, b.start, b.end);
-                    if !self.ready(live, &doc, &b, user.as_deref()) {
+                    let who = self.authors.writer_in(&doc, b.start, b.end);
+                    let user = who.as_ref().and_then(|w| w.name.clone());
+                    if !self.ready(live, &doc, &b, who.as_ref()) {
                         continue;
                     }
                     let marker = request_marker(&r.id, r.since, &text_fp(&b.text));
@@ -1024,8 +1075,9 @@ impl Assistant {
                 self.schedule();
             }
             Some(b) if b.text != current.request => {
-                let user = self.authors.author_in(&doc, b.start, b.end);
-                if !self.ready(live, &doc, &b, user.as_deref()) {
+                let who = self.authors.writer_in(&doc, b.start, b.end);
+                let user = who.as_ref().and_then(|w| w.name.clone());
+                if !self.ready(live, &doc, &b, who.as_ref()) {
                     return Ok(());
                 }
                 if let Responder::Agent(_) = self.options.responder {
@@ -1067,9 +1119,10 @@ impl Assistant {
             .filter(|r| !r.answered && !self.ignored.contains(&r.text))
             .collect();
         for request in candidates {
-            let user = self.authors.author_in(&doc, request.start, request.end);
+            let who = self.authors.writer_in(&doc, request.start, request.end);
+            let user = who.as_ref().and_then(|w| w.name.clone());
             let block = Block { text: request.text.clone(), start: request.start, end: request.end };
-            if !self.ready(live, &doc, &block, user.as_deref()) {
+            if !self.ready(live, &doc, &block, who.as_ref()) {
                 continue;
             }
             if let Some(allow) = &self.options.allow {
@@ -1147,10 +1200,7 @@ impl Assistant {
             tokio::select! {
                 event = live.next_event() => match event? {
                     Event::Remote { client_id, operation } => {
-                        let user = client_id
-                            .as_ref()
-                            .and_then(|id| live.users().find(|u| &u.id == id))
-                            .and_then(|u| u.name.clone());
+                        let user = client_id.as_ref().and_then(|id| live.users().find(|u| &u.id == id)).map(Writer::of);
                         self.authors.record(user, &operation);
                         self.changed = Instant::now();
                         self.schedule();
@@ -1267,6 +1317,36 @@ mod tests {
         assert_eq!(&doc[r[0].start..r[0].end], r[0].text);
         assert_eq!(r[1].text, "Ask @Claude-bot or @CLAUDE again");
         assert!(!r[1].answered);
+    }
+
+    #[test]
+    fn writers_are_matched_by_account_then_connection_then_name() {
+        let user = |id: &str, account: Option<&str>, name: &str| hedgesync_core::presence::User {
+            id: id.into(),
+            user_id: account.map(Into::into),
+            login: account.is_some(),
+            name: Some(name.into()),
+            color: None,
+            photo: None,
+            cursor: None,
+            idle: false,
+        };
+        let eric_a = user("c1", Some("acc-1"), "Eric");
+        let eric_a_tab = user("c2", Some("acc-1"), "Eric");
+        let other_eric = user("c3", Some("acc-2"), "Eric");
+        let guest = user("c4", None, "Guest c4");
+        let w = Writer { name: Some("Eric".into()), account: Some("acc-1".into()), connection: None };
+        assert!(w.is(&eric_a) && w.is(&eric_a_tab) && !w.is(&other_eric));
+        let w = Writer::of(&guest);
+        assert!(w.is(&guest) && !w.is(&user("c5", None, "Guest c4")));
+        let w = Writer { name: Some("eric".into()), account: None, connection: None };
+        assert!(w.is(&other_eric));
+
+        // Authorship from the server keeps the account.
+        let mut a = Authorship::default();
+        a.record(Some(Writer::of(&other_eric)), &hedgesync_core::diff::diff("", "hi"));
+        assert_eq!(a.writer_in("hi", 0, 2).unwrap().account.as_deref(), Some("acc-2"));
+        assert_eq!(a.author_in("hi", 0, 2).as_deref(), Some("Eric"));
     }
 
     #[test]

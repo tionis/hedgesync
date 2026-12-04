@@ -28,6 +28,9 @@
   editor lost focus (no cursor) is not taken as done. For `assistant`,
   `requests` and `mcp --channel`; `--debug` logs each decision on stderr
   (the author's connections and cursor lines, the pause needed).
+  An author's cursor is found by account (signed-in users) or connection
+  (guests), not by display name, so two people with the same name are not
+  taken for one.
 - The note shows what happens to a request: its placeholder says
   `_working…_`, `_edited: answering the new text…_` after an edit, the
   agent's interim text, or, while `requests` is not running (stopped by

@@ -204,7 +204,7 @@ impl Watch {
             match event {
                 Event::Remote { client_id, operation } => {
                     let user = client_id.as_ref().and_then(|id| live.users().find(|u| &u.id == id));
-                    authors.record(user.and_then(|u| u.name.clone()), &operation);
+                    authors.record(user.map(crate::note_assistant::Writer::of), &operation);
                     due = Some(Instant::now() + settle);
                 }
                 Event::Resynced(_) => {
