@@ -61,9 +61,10 @@ from the next run. Requests written while it was not running are taken when
 it starts again (it remembers which ones were already there); on the first
 run, requests already in the note are left alone (--existing takes them).
 
-CLAUDE CODE (Monitor tool; it stops a monitor after at most 30 minutes, so
-re-arm it when it expires; nothing is lost in between):
-  Monitor: hedgesync requests <url> --allow <you>   (description: requests in <note>)
+CLAUDE CODE (Monitor tool; it kills a monitor's command outright after its
+timeout, at most 30 minutes, so let `requests` stop a minute earlier with
+--for and re-arm on the `stopped` line; nothing is lost in between):
+  Monitor (timeout 30 min): hedgesync requests <url> --allow <you> --for 29
   then for each line: hedgesync reply <url> <id> \"...\"
 
 EXAMPLES:
@@ -117,6 +118,12 @@ pub struct Requests {
     /// listener runs for it on this machine, then exit
     #[arg(long)]
     status: bool,
+    /// Stop after this many minutes, as on Ctrl+C (placeholders say they are
+    /// not being read), with a `stopped` line. Under Claude Code's Monitor,
+    /// which kills its command outright when it expires, use one minute
+    /// less than the monitor's timeout (--for 29 for 30 minutes)
+    #[arg(long = "for", value_name = "MINUTES")]
+    run_for: Option<f64>,
 }
 
 /// The lock a running `requests` holds, per note and name, so `--status`
@@ -179,6 +186,14 @@ impl Requests {
         if self.status {
             return status(ctx, &note, &name, self.timeout);
         }
+        let run_for = match self.run_for {
+            Some(m) if !(m.is_finite() && m > 0.0) => {
+                return Err(CliError::new("--for takes a positive number of minutes"))
+            }
+            Some(m) => Some(Duration::from_secs_f64(m * 60.0)),
+            None => None,
+        };
+        let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let lock = lock_path(&url, &name);
         let _held = match &lock {
             Some(path) => match take_lock(path) {
@@ -263,6 +278,14 @@ impl Requests {
             });
             let stop = CancellationToken::new();
             super::cancel_on_signals(stop.clone());
+            if let Some(d) = run_for {
+                let (stop, timed_out) = (stop.clone(), timed_out.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(d).await;
+                    timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                    stop.cancel();
+                });
+            }
             let mut report = |r: Report| match r {
                 Report::Claimed { id, request, user } => {
                     let (text, truncated) = cut(&request, max);
@@ -297,6 +320,15 @@ impl Requests {
             Ok::<_, CliError>(ended)
         });
         let reason = match result {
+            Ok(Ok(Ended::Stopped)) if timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
+                let minutes = self.run_for.unwrap_or(0.0);
+                emit(
+                    "stopped",
+                    vec![("note", note.url())],
+                    vec![("reason", &format!("ran for {minutes} minutes (--for): run it again to keep serving"))],
+                );
+                return Ok(());
+            }
             Ok(Ok(Ended::Stopped)) => return Ok(()),
             Ok(Ok(Ended::Deleted)) => "the note was deleted".to_owned(),
             Ok(Err(e)) => format!("the connection failed: {e}"),

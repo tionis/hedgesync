@@ -468,3 +468,26 @@ fn the_placeholder_says_when_nobody_reads_and_status_shows_it() {
     let out = hedgesync(&dir).args(["requests", &url, "--via", "a:b"]).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("Invalid --via"));
 }
+
+#[test]
+fn for_stops_on_its_own_and_says_so_in_the_note() {
+    let server = TestServer::start();
+    server.add_note("f", "# Notes\n\n");
+    let url = format!("{}/f", server.url());
+    let dir = scratch("for");
+    let mut w = watch(&dir, &url, &["--for", "0.05"]);
+    let started = Instant::now();
+    w.wait_line("ready ", 1);
+    server.edit("f", "# Notes\n\n@claude still there?\n");
+    w.wait_line("request ", 1);
+    let stopped = w.wait_line("stopped ", 1);
+    assert!(started.elapsed() >= Duration::from_millis(2900), "{:?}", started.elapsed());
+    assert_eq!(
+        stopped,
+        format!(r#"stopped note={url} reason="ran for 0.05 minutes (--for): run it again to keep serving""#)
+    );
+    assert!(w.child.wait().unwrap().success());
+    assert!(server.text("f").unwrap().contains(" --> _not being read right now"), "{:?}", server.text("f"));
+    let out = hedgesync(&dir).args(["requests", &url, "--for", "0"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--for takes a positive number"));
+}

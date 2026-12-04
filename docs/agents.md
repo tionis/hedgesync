@@ -343,7 +343,7 @@ a note without MCP or the channel flag, in a session that keeps its tools
 and memory:
 
 ```sh
-hedgesync requests https://md.example.com/meeting --allow Alice   # run as the monitor
+hedgesync requests https://md.example.com/meeting --allow Alice --for 29   # the monitor (30 min)
 hedgesync reply https://md.example.com/meeting k3x9q2 "The deadline is Friday."
 ```
 
@@ -420,7 +420,12 @@ placeholder carries the request's id, so the note itself is the state.
   machine (it holds a lock in the cache directory; a second one for the
   same note and name is refused).
 - **Expiry and restarts.** Claude Code stops a monitor after at most 30
-  minutes; re-arm it with the same command. Nothing is lost: placeholders
+  minutes, and kills its command outright then (tried with Claude Code
+  2.1.335: no signal arrives first), so hedgesync cannot mark its
+  placeholders as not being read. Give `requests` `--for` a minute less
+  than the monitor's timeout (`--for 29` with 30 minutes): it stops on its
+  own, marks them, and prints `stopped ... reason="ran for 29 minutes
+  (--for): ..."`; re-arm it then with the same command. Nothing is lost: placeholders
   stay (and `reply` keeps working), `ready` lists the claimed requests still
   waiting, and requests written while nothing ran are taken on start (a
   small file in the cache directory remembers which requests were already

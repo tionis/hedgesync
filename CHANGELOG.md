@@ -39,6 +39,10 @@
   answering" when they stop mid-request.
 - `--via <text>` (`requests`, `assistant`, `mcp --channel`) labels reply
   quotes with who answers from where: `> **claude (main session):**`.
+- `requests --for <minutes>` stops on its own (placeholders say they are
+  not being read) with a `stopped` line: Claude Code kills an expired
+  monitor's command outright, so `--for 29` under a 30-minute monitor
+  stops cleanly first.
 - `hedgesync requests <url> --status` lists the open requests with age,
   state and text, who is connected, and whether a listener runs on this
   machine; a second `requests` for the same note and name is refused.
