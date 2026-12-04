@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `hedgesync-core`: `Api::download_upload` fetches a file under the
+  server's `/uploads/` by name (with a size limit), for hosts that pull a
+  note's images. The test server serves uploads and can be seeded with
+  `TestServer::add_upload`.
+
 ## 3.3.1 (2026-12-04)
 
 ### Fixed

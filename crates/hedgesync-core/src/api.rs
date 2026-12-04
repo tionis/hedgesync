@@ -482,6 +482,25 @@ impl Api {
         })
     }
 
+    /// An uploaded file of this server by its name under `/uploads/` (see
+    /// [`upload_name`](crate::markdown::upload_name)), refused when it is
+    /// larger than `max_bytes`.
+    pub fn download_upload(&self, name: &str, max_bytes: Option<usize>) -> Call<Upload> {
+        let path = format!("/uploads/{}", encode_uri_component(name));
+        Call::new(self.request("GET", &path), move |resp| {
+            check_status(resp.status, "download the upload")?;
+            if max_bytes.is_some_and(|max| resp.body.len() > max) {
+                return Err(Error::new(ErrorKind::TooLarge, "the upload is larger than allowed"));
+            }
+            Ok(Upload {
+                data: resp.body.clone(),
+                content_type: resp
+                    .header("content-type")
+                    .map(|value| value.split(';').next().unwrap_or_default().trim().to_owned()),
+            })
+        })
+    }
+
     /// Post credentials to the email (`/login`) or LDAP (`/auth/ldap`)
     /// form. Returns the session cookie the server set, which is signed in
     /// only if the credentials were right: HedgeDoc answers both outcomes
@@ -677,6 +696,14 @@ pub(crate) fn check_status(status: u16, what: &str) -> Result<()> {
     }
 }
 
+/// A file from [`Api::download_upload`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub data: Vec<u8>,
+    /// The type the server gave, without parameters.
+    pub content_type: Option<String>,
+}
+
 /// The answer to [`Api::download_if_changed`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Download {
@@ -823,6 +850,26 @@ mod tests {
         let ok =
             HttpResponse { status: 200, headers: Vec::new(), body: br#"{"link":"http://h/uploads/x.png"}"#.to_vec() };
         assert_eq!(call.finish(&ok).unwrap(), "http://h/uploads/x.png");
+    }
+
+    #[test]
+    fn uploads_download_by_name_within_a_limit() {
+        let api = Api::new("http://h", None);
+        let call = api.download_upload("1-a b.png", Some(3));
+        assert_eq!(call.request().url, "http://h/uploads/1-a%20b.png");
+        let ok = HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "image/png; charset=binary".into())],
+            body: b"PNG".to_vec(),
+        };
+        let upload = call.finish(&ok).unwrap();
+        assert_eq!(upload.data, b"PNG");
+        assert_eq!(upload.content_type.as_deref(), Some("image/png"));
+        let big = HttpResponse { status: 200, headers: Vec::new(), body: b"PNGX".to_vec() };
+        let error = api.download_upload("x", Some(3)).finish(&big).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TooLarge);
+        let missing = HttpResponse { status: 404, headers: Vec::new(), body: Vec::new() };
+        assert_eq!(api.download_upload("x", None).finish(&missing).unwrap_err().kind, ErrorKind::NotFound);
     }
 
     #[test]

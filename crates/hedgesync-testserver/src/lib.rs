@@ -368,6 +368,13 @@ impl TestServer {
         self.state().history.get(user).map(|h| h.iter().map(|h| h.id.clone()).collect()).unwrap_or_default()
     }
 
+    /// Stores an upload as if a user had pasted it; returns its URL.
+    pub fn add_upload(&self, name: &str, content_type: &str, data: &[u8]) -> String {
+        let mut state = self.state();
+        state.uploads.push((name.to_owned(), content_type.to_owned(), data.to_vec()));
+        format!("{}/uploads/{}-{name}", self.url(), state.uploads.len())
+    }
+
     /// Images uploaded so far: (file name, content type, bytes).
     pub fn uploads(&self) -> Vec<(String, String, Vec<u8>)> {
         self.state().uploads.clone()
@@ -704,6 +711,14 @@ fn route(req: &Request, shared: &Shared) -> Answer {
             "notesCount": state.notes.iter().filter(|n| !n.deleted).count(),
             "registeredUsers": state.accounts.len(),
         })),
+        ("GET", ["uploads", name]) => {
+            let found =
+                state.uploads.iter().enumerate().find(|(i, (stored, _, _))| format!("{}-{stored}", i + 1) == *name);
+            match found {
+                Some((_, (_, content_type, data))) => (200, vec![("content-type", content_type.clone())], data.clone()),
+                None => text(404, "Not Found"),
+            }
+        }
         ("POST", ["uploadimage"]) => match parse_upload(req) {
             Some((name, content_type, data)) => {
                 state.uploads.push((name.clone(), content_type, data));
