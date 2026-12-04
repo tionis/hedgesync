@@ -296,7 +296,8 @@ pub fn apply(operation: &str, text: &str) -> Result<String, JsError> {
 /// `download` / `info` / `revisions` / `publishedName` (`noteId`),
 /// `publicUrl` (`noteId`, `view`: `published`|`slides`), `revision`
 /// (`noteId`, `time`), `create` (`text`, `alias`?), `profile`, `history`,
-/// `setHistoryPinned` (`noteId`, `pinned`), `export`.
+/// `setHistoryPinned` (`noteId`, `pinned`), `export`, `conventions` (the
+/// server's `headerStyle`, `uploads` and `uploadTypes`).
 struct CallSpec(Value);
 
 impl CallSpec {
@@ -365,6 +366,15 @@ impl CallSpec {
                 go!(api.set_history_pinned(self.str("noteId")?, pinned), |()| Value::Null)
             }
             "export" => go!(api.export(), Value::from),
+            "conventions" => go!(api.server_config(), |config| {
+                let c = hedgesync_core::markdown::Conventions::from_config(&config);
+                let style = match c.header_style {
+                    hedgesync_core::markdown::HeaderStyle::KeepCase => "keep-case",
+                    hedgesync_core::markdown::HeaderStyle::LowerCase => "lower-case",
+                    hedgesync_core::markdown::HeaderStyle::Gfm => "gfm",
+                };
+                json!({ "headerStyle": style, "uploads": c.uploads, "uploadTypes": c.upload_types })
+            }),
             other => Err(JsError::new(&format!("unknown call {other}"))),
         }
     }

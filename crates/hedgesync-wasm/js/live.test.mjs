@@ -114,4 +114,6 @@ test('HTTP calls run through the host transport', async () => {
   assert.equal(await download(url, created.noteId), 'new');
   await assert.rejects(runCall(wasm, { call: 'info', serverUrl: url, noteId: 'missing' }), { kind: 'not_found' });
   await assert.rejects(runCall(wasm, { call: 'profile', serverUrl: url }), { kind: 'unauthorized' });
+  const conventions = await runCall(wasm, { call: 'conventions', serverUrl: url });
+  assert.equal(conventions.headerStyle, 'keep-case');
 });
