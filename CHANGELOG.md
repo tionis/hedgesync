@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.3.0 (2026-12-04)
 
 ### Added
 
@@ -31,6 +31,13 @@
   An author's cursor is found by account (signed-in users) or connection
   (guests), not by display name, so two people with the same name are not
   taken for one.
+- Requests edited after they were taken are followed: `requests` prints an
+  `update` line, the channel pushes another event for the same
+  `request_id`, and the assistant starts its agent over with the new text.
+  A request deleted while it waits loses its placeholder (`withdrawn`),
+  after a `--hold` pause, so retyping a request from scratch is an update.
+  `reply` refuses an answer while the request reads differently from what
+  was last announced, and shows its current text (`--force` overrides).
 - The note shows what happens to a request: its placeholder says
   `_working…_`, `_edited: answering the new text…_` after an edit, the
   agent's interim text, or, while `requests` is not running (stopped by
@@ -50,13 +57,6 @@
   machine; a second `requests` for the same note and name is refused.
 - A mention written as inline code (`` `@claude` ``) is not a request, as
   in code blocks already.
-- Requests edited after they were taken are followed: `requests` prints an
-  `update` line, the channel pushes another event for the same
-  `request_id`, and the assistant starts its agent over with the new text.
-  A request deleted while it waits loses its placeholder (`withdrawn`),
-  after a `--hold` pause, so retyping a request from scratch is an update.
-  `reply` refuses an answer while the request reads differently from what
-  was last announced, and shows its current text (`--force` overrides).
 
 ### Fixed
 
