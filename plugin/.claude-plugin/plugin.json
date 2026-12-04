@@ -1,7 +1,7 @@
 {
   "name": "hedgesync",
   "displayName": "HedgeDoc (hedgesync)",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Read and edit HedgeDoc notes live, alongside the people typing in them: a skill for the hedgesync CLI and its MCP server, which can also push requests written in a note into your session (a channel).",
   "author": {
     "name": "tionis",

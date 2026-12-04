@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.3.1 (2026-12-04)
+
+### Fixed
+
+- `requests --status` shows the listener's process id on Windows too (a
+  locked file cannot be read there; the id is now in a file beside the
+  lock).
+
+3.2.0 was not released, and 3.3.0 was tagged but not released (its
+Windows tests failed): their changes, listed below in
+[CHANGELOG.md](https://github.com/tionis/hedgesync/blob/main/CHANGELOG.md),
+ship with this release. Highlights: `hedgesync requests` / `reply` for
+agents that read a line stream (Claude Code's Monitor), requests taken
+only once their author has finished, placeholders that show each
+request's state, `requests --status`, and the realtime connection through
+an HTTP proxy.
+
 ## 3.3.0 (2026-12-04)
 
 ### Added
