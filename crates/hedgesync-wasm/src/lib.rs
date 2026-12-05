@@ -409,6 +409,22 @@ pub fn api_result(call: &str, status: u16, headers: &str, body: &[u8]) -> Result
 // Links: the same translation Vulcan's routes use (`hedgesync_core::links`),
 // over a vault the host describes through callbacks.
 
+#[wasm_bindgen(typescript_custom_section)]
+const LINK_HOST_TS: &str = r#"
+/** The host's vault, as the link translation asks about it. Lookups answer null or undefined for "none". */
+export interface LinkHost {
+    resolve(source: string, target: string, wiki: boolean): string | null | undefined;
+    noteUrl(path: string): string | null | undefined;
+    noteFor(noteId: string): string | null | undefined;
+    /** A JSON array of the note's heading texts. */
+    headingTexts(path: string): string | null | undefined;
+    linkTarget(source: string, path: string): string;
+    style(): "wikilink" | "markdown";
+    uploadUrl(path: string): string | null | undefined;
+    uploadFile(source: string, url: string): string | null | undefined;
+}
+"#;
+
 #[wasm_bindgen]
 extern "C" {
     /// The host's vault, as an object with these methods (see
@@ -417,6 +433,7 @@ extern "C" {
     /// array of strings, or null), `linkTarget(source, path)`, `style()`
     /// (`wikilink` or `markdown`), `uploadUrl(path)`, `uploadFile(source,
     /// url)`. Lookups answer null or undefined for "none".
+    #[wasm_bindgen(typescript_type = "LinkHost")]
     pub type LinkHostJs;
 
     #[wasm_bindgen(method)]

@@ -14,7 +14,8 @@
   texts.
 - WASM: `render_links`, `pull_links`, `agree_links` and `embedded_files`
   run that translation for JavaScript hosts (the Obsidian plugin), with the
-  vault described by an object of callbacks.
+  vault described by an object of callbacks (typed as `LinkHost` in the
+  TypeScript declarations).
 - WASM: the `conventions` API call reads the server's heading style and
   upload settings.
 - `hedgesync-core`: `Api::download_upload` fetches a file under the
