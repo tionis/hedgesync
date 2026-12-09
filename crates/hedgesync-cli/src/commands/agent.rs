@@ -278,6 +278,7 @@ impl Agent {
                 }
             }
             Action::Install => {
+                let mut installs = Vec::new();
                 for (target, dir) in &dirs {
                     let before = editor::inspect(dir, SKILL_FILES).state;
                     editor::install(dir, SKILL_FILES, self.force, "", None)?;
@@ -286,25 +287,42 @@ impl Agent {
                         State::Current => "unchanged",
                         _ => "updated",
                     };
-                    ctx.result(json!({ "action": done, "target": target, "dir": dir, "version": VERSION }), || {
+                    installs.push((done, target, dir));
+                }
+                let json_installs: Vec<_> = installs
+                    .iter()
+                    .map(|(done, target, dir)| {
+                        json!({ "action": done, "target": target, "dir": dir, "version": VERSION })
+                    })
+                    .collect();
+                ctx.result(json!({ "installs": json_installs }), || {
+                    for (done, target, dir) in &installs {
                         ctx.info(&format!(
                             "{}{}",
                             ctx.paint("32", &format!("✓ hedgesync skill {done} for {target} ({VERSION})")),
                             ctx.paint("2", &format!(" in {}", dir.display()))
                         ));
-                    });
-                }
+                    }
+                });
             }
             Action::Uninstall => {
+                let mut removed = Vec::new();
                 for (target, dir) in &dirs {
                     if !dir.exists() && self.dir.is_none() && self.targets.is_empty() {
                         continue;
                     }
                     editor::uninstall(dir, SKILL_FILES, self.force)?;
-                    ctx.result(json!({ "action": "uninstalled", "target": target, "dir": dir }), || {
-                        ctx.info(&ctx.paint("32", &format!("✓ Removed the hedgesync skill from {}", dir.display())));
-                    });
+                    removed.push((target, dir));
                 }
+                let json_installs: Vec<_> = removed
+                    .iter()
+                    .map(|(target, dir)| json!({ "action": "uninstalled", "target": target, "dir": dir }))
+                    .collect();
+                ctx.result(json!({ "installs": json_installs }), || {
+                    for (_, dir) in &removed {
+                        ctx.info(&ctx.paint("32", &format!("✓ Removed the hedgesync skill from {}", dir.display())));
+                    }
+                });
             }
             Action::Config => unreachable!(),
         }

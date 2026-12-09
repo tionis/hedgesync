@@ -374,7 +374,11 @@ impl Line {
                 .hint(format!("The note has {count} lines (0 to {}).", count.saturating_sub(1)))
         };
         let new = match &self.file {
-            Some(path) => Some(read_file(path)?.strip_suffix('\n').map(str::to_owned).unwrap_or_default()),
+            Some(path) => {
+                let text = read_file(path)?;
+                let line = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(&text);
+                Some(line.to_owned())
+            }
             None if !self.content.is_empty() => Some(self.content.join(" ")),
             None => None,
         };

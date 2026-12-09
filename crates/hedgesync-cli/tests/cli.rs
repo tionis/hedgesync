@@ -175,6 +175,11 @@ fn insert_replace_and_line() {
     assert_eq!(run.stdout(), "$&!: two, one");
     hedgesync(&["line", &u, "0", "first", "line"], None).ok();
     assert_eq!(server.text("n").unwrap(), "first line\n$&!: two, one\n");
+    let no_nl = std::env::temp_dir().join(format!("hedgesync-line-no-nl-{}.txt", std::process::id()));
+    std::fs::write(&no_nl, "from file without newline").unwrap();
+    hedgesync(&["line", &u, "0", "-f", no_nl.to_str().unwrap()], None).ok();
+    let _ = std::fs::remove_file(&no_nl);
+    assert_eq!(server.text("n").unwrap(), "from file without newline\n$&!: two, one\n");
     let run = hedgesync(&["line", &u, "7"], None).fails();
     assert!(run.stderr().contains("The note has 3 lines"), "{}", run.stderr());
 }

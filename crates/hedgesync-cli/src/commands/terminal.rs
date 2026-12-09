@@ -79,7 +79,11 @@ impl Terminal {
             Some(t) if !(t.is_finite() && t > 0.0) => {
                 return Err(CliError::new(format!("--timeout must be a number of seconds, got '{t}'")));
             }
-            t => t.map(Duration::from_secs_f64),
+            Some(t) => Some(
+                Duration::try_from_secs_f64(t)
+                    .map_err(|_| CliError::new(format!("--timeout is out of range, got '{t}'")))?,
+            ),
+            None => None,
         };
         if self.max_output < 1 {
             return Err(CliError::new("--max-output must be positive"));

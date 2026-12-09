@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,8 @@ struct Pending {
     state: Option<String>,
     code_challenge: String,
     scopes: Vec<String>,
+    /// Random token bound to the browser via an HttpOnly SameSite=Lax cookie.
+    csrf: String,
     created: Instant,
     /// Set once the person is sent to their IndieAuth server.
     indieauth: Option<IndieAuthStep>,
@@ -190,7 +192,8 @@ pub fn canonical_profile(input: &str) -> Option<String> {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    host == "localhost" || host == "[::1]" || host == "::1" || host.starts_with("127.")
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Addresses a client id must not make the server fetch from: loopback,
@@ -246,10 +249,28 @@ pub fn cache_lifetime(headers: &reqwest::header::HeaderMap) -> Duration {
     ttl.min(CLIENT_DOC_MAX_TTL)
 }
 
+const CSRF_COOKIE: &str = "hedgesync_oauth_csrf";
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    for value in headers.get_all(header::COOKIE) {
+        let Ok(raw) = value.to_str() else { continue };
+        for part in raw.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim() == name {
+                    return Some(v.trim());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn check_redirect_uri(u: &str) -> Result<(), String> {
     let url = url::Url::parse(u).map_err(|_| format!("Not a URL: {u}"))?;
-    if url.fragment().is_some() || (url.scheme() == "http" && !url.host_str().is_some_and(is_loopback_host)) {
-        return Err(format!("{u}: use https, a loopback http URL, or an app scheme"));
+    let blocked = matches!(url.scheme(), "javascript" | "data" | "vbscript" | "file" | "blob" | "about");
+    if blocked || url.fragment().is_some() || (url.scheme() == "http" && !url.host_str().is_some_and(is_loopback_host))
+    {
+        return Err(format!("{u}: use https, a loopback http URL, or a safe app scheme"));
     }
     Ok(())
 }
@@ -276,11 +297,8 @@ fn parse_client_document(client_id: &str, text: &str) -> Result<Client, String> 
         return Err("The client's metadata document has no redirect_uris".into());
     };
     for u in &uris {
-        let url = url::Url::parse(u)
-            .map_err(|_| format!("The client's metadata document lists an invalid redirect URI: {u}"))?;
-        if url.fragment().is_some() || (url.scheme() == "http" && !url.host_str().is_some_and(is_loopback_host)) {
-            return Err(format!("The client's redirect URI {u} is neither https nor on this computer"));
-        }
+        check_redirect_uri(u)
+            .map_err(|e| format!("The client's metadata document lists an invalid redirect URI: {e}"))?;
     }
     match doc.get("token_endpoint_auth_method") {
         None => {}
@@ -476,6 +494,19 @@ async fn read_limited(mut res: reqwest::Response, limit: usize) -> Result<Option
     Ok(Some(String::from_utf8_lossy(&body).into_owned()))
 }
 
+/// Up to `limit` bytes of a response body as text, stopping early on large pages.
+async fn read_prefix(mut res: reqwest::Response, limit: usize) -> Result<String, String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        let take = (limit.saturating_sub(body.len())).min(chunk.len());
+        body.extend_from_slice(&chunk[..take]);
+        if body.len() >= limit {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
 pub struct OAuthServer {
     options: OAuthOptions,
     owners: Vec<String>,
@@ -652,27 +683,41 @@ impl OAuthServer {
                 "client_id must be a registered id or an https URL with a path (a Client ID Metadata Document)".into(),
             );
         }
-        // The URL comes from anyone: don't let it point the server at its own network.
-        if !local {
-            let addresses: Vec<IpAddr> = match host.parse::<IpAddr>() {
-                Ok(ip) => vec![ip],
-                Err(_) => tokio::net::lookup_host((host.as_str(), url.port_or_known_default().unwrap_or(443)))
+        // The URL comes from anyone: don't let it point the server at its own network,
+        // and pin the validated IP(s) so DNS rebinding cannot happen before connect.
+        let res = if !local {
+            let port = url.port_or_known_default().unwrap_or(443);
+            let addrs: Vec<std::net::SocketAddr> = match host.parse::<IpAddr>() {
+                Ok(ip) => vec![std::net::SocketAddr::new(ip, port)],
+                Err(_) => tokio::net::lookup_host((host.as_str(), port))
                     .await
                     .map_err(|_| format!("Could not find the client's host {host}"))?
-                    .map(|a| a.ip())
                     .collect(),
             };
-            if addresses.is_empty() || addresses.iter().any(|a| is_private_address(*a)) {
+            if addrs.is_empty() || addrs.iter().any(|a| is_private_address(a.ip())) {
                 return Err(format!("The client's metadata document is on a private address ({host})"));
             }
-        }
-        let res = self
-            .http_no_redirect
-            .get(client_id)
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|e| format!("Could not fetch the client's metadata document: {e}"))?;
+            let pinned = reqwest::Client::builder()
+                .user_agent(concat!("hedgesync/", env!("CARGO_PKG_VERSION")))
+                .timeout(FETCH_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs(&host, &addrs)
+                .build()
+                .map_err(|e| format!("Could not fetch the client's metadata document: {e}"))?;
+            pinned
+                .get(client_id)
+                .header(header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Could not fetch the client's metadata document: {e}"))?
+        } else {
+            self.http_no_redirect
+                .get(client_id)
+                .header(header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("Could not fetch the client's metadata document: {e}"))?
+        };
         if !res.status().is_success() {
             return Err(format!("Could not fetch the client's metadata document ({})", res.status().as_u16()));
         }
@@ -808,6 +853,7 @@ impl OAuthServer {
             return fail("invalid_scope", &format!("Scopes offered: {}", self.options.scopes.join(" ")));
         };
         let id = random();
+        let csrf = random();
         let pending = Pending {
             client_id: client_id.to_owned(),
             client,
@@ -815,10 +861,17 @@ impl OAuthServer {
             state: state.map(str::to_owned),
             code_challenge: challenge.to_owned(),
             scopes,
+            csrf: csrf.clone(),
             created: Instant::now(),
             indieauth: None,
         };
-        let html = self.consent_page(&id, &pending, None);
+        let mut html = self.consent_page(&id, &pending, None);
+        let secure = if self.options.issuer.starts_with("https://") { "; Secure" } else { "" };
+        if let Ok(v) =
+            HeaderValue::from_str(&format!("{CSRF_COOKIE}={csrf}; HttpOnly; SameSite=Lax; Path=/oauth{secure}"))
+        {
+            html.headers_mut().append(header::SET_COOKIE, v);
+        }
         let mut st = self.state.lock().unwrap();
         if st.pending.len() >= MAX_PENDING {
             if let Some(oldest) = st.pending.iter().min_by_key(|(_, p)| p.created).map(|(k, _)| k.clone()) {
@@ -905,7 +958,18 @@ impl OAuthServer {
 
     /// POST /oauth/authorize: the owner's decision; on allow, off to their
     /// IndieAuth server.
-    async fn decide(&self, body: &str) -> Response {
+    async fn decide(&self, body: &str, headers: &HeaderMap) -> Response {
+        if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            if origin.trim_end_matches('/') != self.options.issuer.trim_end_matches('/') {
+                return error_page("This sign-in request came from another site. Start again from the app.");
+            }
+        }
+        if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            if !matches!(site, "same-origin" | "none") {
+                return error_page("This sign-in request came from another site. Start again from the app.");
+            }
+        }
+        let csrf = cookie_value(headers, CSRF_COOKIE);
         let f = form(body);
         let id = f.get("request").cloned().unwrap_or_default();
         {
@@ -914,6 +978,11 @@ impl OAuthServer {
             let Some(p) = st.pending.get(&id).filter(|p| p.indieauth.is_none()) else {
                 return error_page("This sign-in has expired. Start again from the app.");
             };
+            if !csrf.is_some_and(|c| same(c.as_bytes(), p.csrf.as_bytes())) {
+                return error_page(
+                    "This sign-in request did not come from the consent page. Start again from the app.",
+                );
+            }
             if f.get("decision").map(String::as_str) != Some("allow") {
                 let (uri, state) = (p.redirect_uri.clone(), p.state.clone());
                 st.pending.remove(&id);
@@ -958,7 +1027,7 @@ impl OAuthServer {
             .append_pair("code_challenge_method", "S256")
             .append_pair("me", &me);
         let mut st = self.state.lock().unwrap();
-        let Some(p) = st.pending.get_mut(&id) else {
+        let Some(p) = st.pending.get_mut(&id).filter(|p| p.indieauth.is_none()) else {
             return error_page("This sign-in has expired. Start again from the app.");
         };
         p.indieauth = Some(IndieAuthStep { me, endpoint, issuer, verifier, state: ia_state.clone() });
@@ -980,9 +1049,9 @@ impl OAuthServer {
             return Err(format!("{me} answered {}", res.status().as_u16()));
         }
         let final_url = res.url().to_string();
-        let link = res.headers().get("link").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let html = read_limited(res, MAX_DOC_BYTES * 4).await?.unwrap_or_default();
-        let html: String = html.chars().take(MAX_DOC_BYTES).collect();
+        let links: Vec<&str> = res.headers().get_all("link").iter().filter_map(|v| v.to_str().ok()).collect();
+        let link = (!links.is_empty()).then(|| links.join(", "));
+        let html = read_prefix(res, MAX_DOC_BYTES).await?;
         let rels = find_rels(&html, link.as_deref(), &final_url);
         if let Some(metadata_url) = rels.get("indieauth-metadata") {
             let m = self
@@ -1010,7 +1079,8 @@ impl OAuthServer {
 
     /// GET /oauth/indieauth-callback: the owner's IndieAuth server sends them
     /// back here.
-    async fn indieauth_callback(&self, query: &str) -> Response {
+    async fn indieauth_callback(&self, query: &str, headers: &HeaderMap) -> Response {
+        let csrf = cookie_value(headers, CSRF_COOKIE);
         let q = form(query);
         let get = |k: &str| q.get(k).map(String::as_str);
         let pending = {
@@ -1023,6 +1093,11 @@ impl OAuthServer {
                 _ => return error_page("This sign-in has expired. Start again from the app."),
             }
         };
+        if !csrf.is_some_and(|c| same(c.as_bytes(), pending.csrf.as_bytes())) {
+            return error_page(
+                "This sign-in did not finish in the same browser that started it. Start again from the app.",
+            );
+        }
         let ia = pending.indieauth.as_ref().unwrap();
         let issuer = self.options.issuer.as_str();
         let back = |error: &str, description: &str| {
@@ -1172,7 +1247,8 @@ impl OAuthServer {
         if st.store.tokens.remove(&hash).is_some() {
             self.save(&mut st);
         }
-        (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")]).into_response()
+        (StatusCode::OK, [(header::CACHE_CONTROL, "no-store"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")])
+            .into_response()
     }
 
     /// This server as an IndieAuth client (its client metadata document).
@@ -1190,7 +1266,14 @@ impl OAuthServer {
 
     /// Routes the authorization server's endpoints and discovery documents;
     /// None for other paths.
-    pub async fn route(&self, method: &Method, path: &str, query: &str, body: &str) -> Option<Response> {
+    pub async fn route(
+        &self,
+        method: &Method,
+        path: &str,
+        query: &str,
+        body: &str,
+        headers: &HeaderMap,
+    ) -> Option<Response> {
         let get = method == Method::GET;
         let post = method == Method::POST;
         if get && path == "/.well-known/oauth-authorization-server" {
@@ -1217,8 +1300,8 @@ impl OAuthServer {
         }
         Some(match path {
             "/oauth/authorize" if get => self.authorize(query).await,
-            "/oauth/authorize" if post => self.decide(body).await,
-            "/oauth/indieauth-callback" if get => self.indieauth_callback(query).await,
+            "/oauth/authorize" if post => self.decide(body, headers).await,
+            "/oauth/indieauth-callback" if get => self.indieauth_callback(query, headers).await,
             "/oauth/token" if post => self.token(body),
             "/oauth/register" if post => self.register(body),
             "/oauth/revoke" if post => self.revoke(body),
@@ -1290,7 +1373,11 @@ mod tests {
         assert!(bad(json!({ "client_id": "https://other", "client_name": "x", "redirect_uris": ["https://a/cb"] }))
             .contains("different client_id"));
         assert!(bad(json!({ "client_id": id, "client_name": "x", "redirect_uris": ["http://evil.example/cb"] }))
-            .contains("neither https"));
+            .contains("use https"));
+        assert!(bad(json!({ "client_id": id, "client_name": "x", "redirect_uris": ["http://127.evil.com/cb"] }))
+            .contains("use https"));
+        assert!(bad(json!({ "client_id": id, "client_name": "x", "redirect_uris": ["javascript:alert(1)"] }))
+            .contains("use https"));
         assert!(bad(json!({ "client_id": id, "client_name": "x", "redirect_uris": ["https://a/cb"], "token_endpoint_auth_method": "client_secret_basic" })).contains("public clients"));
         assert!(bad(json!({ "client_id": id, "client_name": "x", "redirect_uris": ["https://a/cb"], "grant_types": ["implicit"] })).contains("authorization_code"));
         assert!(parse_client_document(id, "nope").unwrap_err().contains("not JSON"));

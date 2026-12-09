@@ -34,6 +34,34 @@
   instructions and `resources/templates/list` to the HTTP OAuth token's
   scopes, list `--note` notes from `resources/list` without a login, and
   clamp `wait_for_change`'s `settle_seconds` so huge values cannot panic.
+- `mcp` OAuth & `serve`: bind OAuth consent submissions and IndieAuth
+  callbacks to an `HttpOnly; SameSite=Lax` cookie plus `Origin`/`Sec-Fetch-Site`
+  checks to prevent cross-site consent bypass; check loopback hosts by IP
+  address rather than a `127.` prefix; reject unsafe redirect URI schemes;
+  pin validated IPs when fetching client metadata documents; read all
+  `Link` headers and scan the prefix of large pages during IndieAuth
+  discovery; reject foreign `Host` and cross-origin browser requests on
+  unauthenticated loopback `serve`.
+- `hedgesync-core` & WASM: fix `links::diff_rendering` UTF-8, bounds, and
+  span-alignment bugs, `links` Markdown label double-escaping, inline
+  3-backtick code fences, fenced-code unrendering in `Links::pull`,
+  `obsidian_size` consistency with `ImageSize`, and `embedded_files`
+  resolution/deduplication; decode upload names in `markdown::upload_name`
+  (avoiding double percent-encoding and blocking `.`/`..` traversal),
+  enforce `download_upload`'s byte limit while streaming, catch JS
+  callback exceptions in `LinkHostJs`, and clamp `maxNoteLen` on wasm32.
+- Neovim plugin: fix `:Hedge browse` and `:Hedge find` for the 3.x
+  `list --json` schema (`title` and ISO-8601 `time`), decode JSON `null`
+  as Lua `nil` so `:Hedge` pickers and `:checkhealth` don't crash on
+  `vim.NIL`, and update `:checkhealth`'s install hint.
+- CLI: keep file contents in `line -f` when the file lacks a trailing
+  newline; emit one JSON object from `agent install`/`uninstall --json`;
+  pass saved cookies and custom headers when `clip` downloads images from
+  the server; avoid panics on extreme `--timeout`/`--for`/`--section-lines`
+  values; recognize `target/dist` in `self-update`; kill child process
+  trees on `shell::run` timeouts; use `0700` temp directories on Unix;
+  support Windows Firefox profiles and quoted `$EDITOR` commands on
+  Windows.
 
 ## 3.3.1 (2026-12-04)
 

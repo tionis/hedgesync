@@ -135,7 +135,7 @@ pub fn seconds(value: Option<f64>, fallback: f64, option: &str) -> Result<Durati
     if !v.is_finite() || v < 0.0 {
         return Err(CliError::new(format!("{option} must be a number of seconds, got '{v}'")));
     }
-    Ok(Duration::from_secs_f64(v))
+    Duration::try_from_secs_f64(v).map_err(|_| CliError::new(format!("{option} is out of range, got '{v}'")))
 }
 
 impl AgentArgs {

@@ -116,4 +116,6 @@ test('HTTP calls run through the host transport', async () => {
   await assert.rejects(runCall(wasm, { call: 'profile', serverUrl: url }), { kind: 'unauthorized' });
   const conventions = await runCall(wasm, { call: 'conventions', serverUrl: url });
   assert.equal(conventions.headerStyle, 'keep-case');
+  assert.equal(conventions.uploads, 'registered');
+  assert.ok(conventions.uploadTypes.includes('image/png'));
 });

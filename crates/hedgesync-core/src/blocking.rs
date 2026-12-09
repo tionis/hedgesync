@@ -48,7 +48,11 @@ impl Client {
     }
 
     /// Run an API call over HTTP.
-    pub fn run<T>(&self, call: Call<T>) -> Result<T> {
+    pub fn run<T>(&self, mut call: Call<T>) -> Result<T> {
+        if let Some(err) = call.take_pre_error() {
+            return Err(err);
+        }
+        let max_bytes = call.max_response_bytes();
         let req = call.request();
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| Error::new(ErrorKind::Protocol, format!("bad HTTP method {}", req.method)))?;
@@ -66,7 +70,21 @@ impl Client {
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = resp.bytes().map_err(crate::transport::http_error)?.to_vec();
+        let body = match max_bytes {
+            Some(max) => {
+                if status < 400 && resp.content_length().is_some_and(|len| len > max as u64) {
+                    return Err(Error::new(ErrorKind::TooLarge, "the response is larger than allowed"));
+                }
+                let mut buf = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(resp, (max as u64).saturating_add(1)), &mut buf)
+                    .map_err(|e| Error::new(ErrorKind::Transport, format!("could not read the response: {e}")))?;
+                if status < 400 && buf.len() > max {
+                    return Err(Error::new(ErrorKind::TooLarge, "the response is larger than allowed"));
+                }
+                buf
+            }
+            None => resp.bytes().map_err(crate::transport::http_error)?.to_vec(),
+        };
         call.finish(&HttpResponse { status, headers, body })
     }
 

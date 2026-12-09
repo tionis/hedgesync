@@ -713,7 +713,7 @@ fn http_with_oauth_and_indieauth() {
     use sha2::Digest;
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier));
     let redirect_uri = "http://127.0.0.1:4567/cb";
-    let consent = client
+    let consent_res = client
         .get(format!("{base}/oauth/authorize"))
         .query(&[
             ("response_type", "code"),
@@ -725,15 +725,38 @@ fn http_with_oauth_and_indieauth() {
             ("scope", "read"),
         ])
         .send()
-        .unwrap()
-        .text()
         .unwrap();
+    let csrf_cookie = consent_res
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .expect("consent page sets csrf cookie")
+        .to_owned();
+    let consent = consent_res.text().unwrap();
     assert!(consent.contains("Allow Test agent"), "{consent}");
     let request = consent.split("name=\"request\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+
+    // Cross-site POST without the cookie (or with a foreign Origin) is rejected.
+    let csrf_fail = client
+        .post(format!("{base}/oauth/authorize"))
+        .form(&[("request", request.as_str()), ("decision", "allow"), ("me", site.as_str())])
+        .send()
+        .unwrap();
+    assert_eq!(csrf_fail.status(), 400);
+    let origin_fail = client
+        .post(format!("{base}/oauth/authorize"))
+        .header("cookie", &csrf_cookie)
+        .header("origin", "https://evil.example")
+        .form(&[("request", request.as_str()), ("decision", "allow"), ("me", site.as_str())])
+        .send()
+        .unwrap();
+    assert_eq!(origin_fail.status(), 400);
 
     // Allow, signing in with the website: off to its IndieAuth server and back.
     let res = client
         .post(format!("{base}/oauth/authorize"))
+        .header("cookie", &csrf_cookie)
         .form(&[("request", request.as_str()), ("decision", "allow"), ("me", site.as_str())])
         .send()
         .unwrap();
@@ -742,7 +765,7 @@ fn http_with_oauth_and_indieauth() {
     assert!(to_indieauth.starts_with(&format!("{site}auth?")), "{to_indieauth}");
     let res = client.get(&to_indieauth).send().unwrap();
     let to_callback = res.headers()["location"].to_str().unwrap().to_owned();
-    let res = client.get(&to_callback).send().unwrap();
+    let res = client.get(&to_callback).header("cookie", &csrf_cookie).send().unwrap();
     assert_eq!(res.status(), 302);
     let to_client = res.headers()["location"].to_str().unwrap().to_owned();
     assert!(to_client.starts_with(redirect_uri), "{to_client}");

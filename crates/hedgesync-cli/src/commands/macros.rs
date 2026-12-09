@@ -296,11 +296,13 @@ impl Macros {
                 CliError::new(format!("Invalid --section-lines: {l}"))
                     .hint("Use START-END (e.g. 10-50) or START- (e.g. 100-)")
             })?;
-            let start: usize = c[1].parse().unwrap();
+            let start: usize = c[1].parse().map_err(|_| CliError::new(format!("Invalid --section-lines: {l}")))?;
             let end = match c.get(2) {
                 None => Some(start),
                 Some(e) if e.as_str().is_empty() => None,
-                Some(e) => Some(e.as_str().parse().unwrap()),
+                Some(e) => {
+                    Some(e.as_str().parse().map_err(|_| CliError::new(format!("Invalid --section-lines: {l}")))?)
+                }
             };
             return Ok(Some(SectionFilter::Lines { start, end }));
         }
@@ -332,7 +334,11 @@ impl Macros {
             Some(t) if !(t.is_finite() && t > 0.0) => {
                 return Err(CliError::new(format!("Invalid --timeout (seconds): {t}")));
             }
-            t => t.map(Duration::from_secs_f64),
+            Some(t) => Some(
+                Duration::try_from_secs_f64(t)
+                    .map_err(|_| CliError::new(format!("Invalid --timeout (seconds): {t}")))?,
+            ),
+            None => None,
         };
         if !self.allow_user.is_empty() {
             ctx.info(

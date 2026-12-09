@@ -63,8 +63,9 @@ impl Install {
 /// How the binary at `exe` was installed.
 pub fn install_kind(exe: &Path, cargo_home: Option<&Path>) -> Install {
     let parts: Vec<_> = exe.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    let in_target = parts.windows(2).any(|w| w[0] == "target" && (w[1] == "debug" || w[1] == "release"))
-        || parts.windows(3).any(|w| w[0] == "target" && (w[2] == "debug" || w[2] == "release"));
+    let is_profile = |p: &str| matches!(p, "debug" | "release" | "dist");
+    let in_target = parts.windows(2).any(|w| w[0] == "target" && is_profile(&w[1]))
+        || parts.windows(3).any(|w| w[0] == "target" && is_profile(&w[2]));
     let cargo_bin = cargo_home.is_some_and(|h| exe.parent() == Some(&h.join("bin")));
     if in_target || cargo_bin {
         Install::Cargo(exe.to_owned())
@@ -357,6 +358,7 @@ mod tests {
     fn install_kinds() {
         let home = Path::new("/home/u/.cargo");
         assert!(matches!(install_kind(Path::new("/repo/target/debug/hedgesync"), None), Install::Cargo(_)));
+        assert!(matches!(install_kind(Path::new("/repo/target/dist/hedgesync"), None), Install::Cargo(_)));
         assert!(matches!(
             install_kind(Path::new("/repo/target/x86_64-unknown-linux-musl/release/hedgesync"), None),
             Install::Cargo(_)

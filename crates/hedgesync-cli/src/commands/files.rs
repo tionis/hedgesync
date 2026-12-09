@@ -130,12 +130,44 @@ pub fn choose_editor(option: Option<&str>) -> String {
         .to_owned()
 }
 
+/// Split an editor command line into program and arguments, honoring quotes.
+#[cfg(any(windows, test))]
+fn split_editor_command(editor: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = editor.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), ch) if ch == q => quote = None,
+            (None, q @ ('"' | '\'')) => quote = Some(q),
+            (None, ch) if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\')) => {
+                current.push(chars.next().unwrap());
+            }
+            (_, ch) => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
 /// Run an editor command line (which may carry arguments) with more arguments.
 pub fn spawn_editor(editor: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Child> {
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(editor).args(args);
+        let parts = split_editor_command(editor);
+        let Some((program, extra)) = parts.split_first() else {
+            return Err(CliError::new("Editor command is empty").hint("Set $EDITOR or pass --editor."));
+        };
+        let mut c = Command::new(program);
+        c.args(extra).args(args);
         c
     };
     #[cfg(not(windows))]
@@ -161,14 +193,17 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(prefix: &str) -> Result<Self> {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let dir = std::env::temp_dir().join(format!("{prefix}{}-{nanos:x}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
+        let mut buf = [0u8; 8];
+        let _ = getrandom::fill(&mut buf);
+        let rand: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = std::env::temp_dir().join(format!("{prefix}{}-{rand}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
         }
+        builder.create(&dir)?;
         Ok(TempDir(dir))
     }
 }
@@ -685,5 +720,14 @@ mod tests {
         assert_eq!(server_only("https://md.example.com/").as_deref(), Some("https://md.example.com"));
         assert_eq!(server_only("https://md.example.com/abc"), None);
         assert_eq!(server_only("file.md"), None);
+    }
+
+    #[test]
+    fn splits_editor_commands() {
+        assert_eq!(split_editor_command("code --wait"), ["code", "--wait"]);
+        assert_eq!(
+            split_editor_command("\"C:\\Program Files\\Neovim\\bin\\nvim.exe\" -u NONE"),
+            ["C:\\Program Files\\Neovim\\bin\\nvim.exe", "-u", "NONE"]
+        );
     }
 }

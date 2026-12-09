@@ -27,15 +27,15 @@ function M.check()
 
   if vim.fn.executable(cmd[1]) ~= 1 then
     h.error(("`%s` is not on PATH"):format(cmd[1]), {
-      "Install the hedgesync CLI from https://github.com/tionis/hedgesync/releases (or `npm i -g hedgesync`)",
+      "Install the hedgesync CLI from https://github.com/tionis/hedgesync/releases (or `cargo install --git https://github.com/tionis/hedgesync hedgesync-cli`)",
       "or point `cmd` in require('hedgesync').setup() at it",
     })
     return
   end
 
   local out, err = run(cmd, { "bridge", "--info" })
-  local info = out and pcall(vim.json.decode, out) and vim.json.decode(out) or nil
-  if not info then
+  local ok_info, info = pcall(vim.json.decode, out or "", { luanil = { object = true } })
+  if not ok_info or type(info) ~= "table" then
     h.error("`" .. table.concat(cmd, " ") .. "` has no editor bridge (too old?)", { "Update the hedgesync CLI", err })
     return
   end
@@ -50,7 +50,7 @@ function M.check()
   local ran, proc = pcall(vim.system, vim.list_extend(vim.deepcopy(cmd), { "editor", "nvim", "status", "--json", "--dir", hs.root }), { text = true })
   local ok_status, status = false, nil
   if ran then
-    ok_status, status = pcall(vim.json.decode, proc:wait(15000).stdout or "")
+    ok_status, status = pcall(vim.json.decode, proc:wait(15000).stdout or "", { luanil = { object = true } })
   end
   if not ok_status or type(status) ~= "table" then
     h.warn("Could not check the plugin install (`hedgesync editor nvim status` failed)")
@@ -75,7 +75,7 @@ function M.check()
 
   h.start("hedgesync logins")
   local sessions_out = run(cmd, { "sessions", "--json" })
-  local ok, data = pcall(vim.json.decode, sessions_out or "")
+  local ok, data = pcall(vim.json.decode, sessions_out or "", { luanil = { object = true } })
   local sessions = ok and type(data) == "table" and data.sessions or nil
   if sessions == nil then
     h.warn("Could not list saved logins (`hedgesync sessions --json` failed)")

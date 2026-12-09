@@ -61,16 +61,14 @@ pub struct Env {
     pub home: PathBuf,
     pub mac: bool,
     pub xdg_config: Option<PathBuf>,
+    pub appdata: Option<PathBuf>,
 }
 
 impl Env {
     pub fn current() -> Option<Env> {
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)?;
-        Some(Env {
-            home,
-            mac: cfg!(target_os = "macos"),
-            xdg_config: std::env::var_os("XDG_CONFIG_HOME").filter(|h| !h.is_empty()).map(PathBuf::from),
-        })
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let home = var("HOME").or_else(|| var("USERPROFILE"))?;
+        Some(Env { home, mac: cfg!(target_os = "macos"), xdg_config: var("XDG_CONFIG_HOME"), appdata: var("APPDATA") })
     }
 }
 
@@ -153,12 +151,17 @@ fn with_copy<T>(file: &Path, f: impl FnOnce(&Connection) -> rusqlite::Result<T>)
     let fail = |e: &dyn std::fmt::Display| {
         BrowserError::new(format!("Could not read {}: {e}", file.display()), "Is the browser's profile readable?")
     };
-    let dir = std::env::temp_dir().join(format!(
-        "hedgesync-cookies-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| fail(&e))?;
+    let mut buf = [0u8; 8];
+    let _ = getrandom::fill(&mut buf);
+    let rand: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = std::env::temp_dir().join(format!("hedgesync-cookies-{}-{rand}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).map_err(|e| fail(&e))?;
     let result = (|| {
         let name = file.file_name().unwrap_or_default();
         let copy = dir.join(name);
@@ -184,7 +187,7 @@ fn with_copy<T>(file: &Path, f: impl FnOnce(&Connection) -> rusqlite::Result<T>)
 fn firefox_roots(browser: &str, env: &Env) -> Vec<PathBuf> {
     let h = &env.home;
     let mac = h.join("Library/Application Support");
-    match (browser, env.mac) {
+    let mut roots = match (browser, env.mac) {
         ("firefox", true) => vec![mac.join("Firefox")],
         ("librewolf", true) => vec![mac.join("librewolf")],
         ("zen", true) => vec![mac.join("zen")],
@@ -196,7 +199,16 @@ fn firefox_roots(browser: &str, env: &Env) -> Vec<PathBuf> {
         ],
         ("librewolf", false) => vec![h.join(".librewolf"), h.join(".var/app/io.gitlab.librewolf-community/.librewolf")],
         _ => vec![h.join(".zen"), h.join(".var/app/app.zen_browser.zen/.zen")],
+    };
+    if !env.mac {
+        let roaming = env.appdata.clone().unwrap_or_else(|| h.join("AppData").join("Roaming"));
+        match browser {
+            "firefox" => roots.push(roaming.join("Mozilla").join("Firefox")),
+            "librewolf" => roots.push(roaming.join("LibreWolf")),
+            _ => roots.push(roaming.join("zen")),
+        }
     }
+    roots
 }
 
 struct Profile {
@@ -590,7 +602,7 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let env = Env { home: home.clone(), mac: false, xdg_config: None };
+        let env = Env { home: home.clone(), mac: false, xdg_config: None, appdata: None };
         let found = read("firefox", "https://md.example.com", None, &env).unwrap();
         let summary: Vec<(String, String)> = found.iter().map(|c| (c.profile.clone(), c.header.clone())).collect();
         assert_eq!(
@@ -656,7 +668,7 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let env = Env { home: home.clone(), mac: false, xdg_config: None };
+        let env = Env { home: home.clone(), mac: false, xdg_config: None, appdata: None };
         let found = read("chromium", "https://md.example.com", Some("Work"), &env).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].profile.as_str(), found[0].header.as_str()), ("Work", "connect.sid=abc"));

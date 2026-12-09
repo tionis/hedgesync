@@ -172,7 +172,19 @@ fn skipped_ranges(body: &str) -> Vec<Range<usize>> {
             let indent = body[i..].len() - body[i..].trim_start_matches(' ').len();
             let at = i + indent;
             let run = |c: u8| bytes[at..].iter().take_while(|&&b| b == c).count();
-            let fence = if indent < 4 { b"`~".iter().copied().find(|&c| run(c) >= 3) } else { None };
+            let fence = if indent < 4 {
+                let open_line_end = body[at..].find('\n').map_or(bytes.len(), |e| at + e);
+                let ticks = run(b'`');
+                if ticks >= 3 && !body[at + ticks..open_line_end].contains('`') {
+                    Some(b'`')
+                } else if run(b'~') >= 3 {
+                    Some(b'~')
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if let Some(c) = fence {
                 let n = run(c);
                 let mut end = body[at..].find('\n').map_or(bytes.len(), |e| at + e + 1);
@@ -206,6 +218,11 @@ fn skipped_ranges(body: &str) -> Vec<Range<usize>> {
             i = end;
             continue;
         }
+        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'`') {
+            i += 2;
+            line_start = false;
+            continue;
+        }
         if bytes[i] == b'`' {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
             // The span ends at the next run of exactly as many backticks,
@@ -213,7 +230,7 @@ fn skipped_ranges(body: &str) -> Vec<Range<usize>> {
             let mut j = i + n;
             let mut end = None;
             while j < bytes.len() {
-                if body[j..].starts_with("\n\n") {
+                if body[j..].starts_with("\n\n") || body[j..].starts_with("\r\n\r\n") {
                     break;
                 }
                 if bytes[j] == b'`' {
@@ -329,7 +346,7 @@ fn markdown_link(body: &str, start: usize, open: usize, embed: bool, limit: usiz
         destination,
     };
     let url = link.url().to_owned();
-    if url.is_empty() && !embed {
+    if url.is_empty() {
         return None;
     }
     link.external = has_scheme(&url) || url.starts_with("//");
@@ -397,13 +414,15 @@ impl Links<'_> {
         (rendering, warnings)
     }
 
-    /// The files other than notes that `body` embeds, as vault paths.
+    /// The files other than notes that `body` embeds, as unique vault paths
+    /// in order of first appearance.
     pub fn embedded_files(&self, path: &str, body: &str) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
         parse_links(body)
             .into_iter()
-            .filter(|link| link.embed && !link.external && is_file(&link.target))
+            .filter(|link| link.embed && !link.external && !link.target.is_empty())
             .filter_map(|link| self.host.resolve(path, &link.target, link.wiki))
-            .filter(|target| !is_note(target))
+            .filter(|target| !is_note(target) && seen.insert(target.clone()))
             .collect()
     }
 
@@ -420,64 +439,83 @@ impl Links<'_> {
         if link.embed && target.as_deref().map_or_else(|| is_file(&link.target), |t| !is_note(t)) {
             return Some(self.render_file(target.as_deref(), link));
         }
-        let written = link.label.as_deref();
+        let written = link.label.as_deref().filter(|l| !l.trim().is_empty());
         let heading = link.heading.as_deref();
+        let format_label = |label: &str, from_written: bool| {
+            if from_written && !link.wiki {
+                label.to_owned()
+            } else {
+                escape_label(label)
+            }
+        };
         let Some(target) = target else {
-            let label = written.map_or_else(|| default_label(file_stem(&link.target), heading), str::to_owned);
+            let (label, from_written) = match written {
+                Some(w) => (w.to_owned(), true),
+                None => (default_label(file_stem(&link.target), heading), false),
+            };
             warnings.push(format!("`{raw}` does not resolve to one note; HedgeDoc shows its label"));
-            return Some(escape_label(&label));
+            return Some(format_label(&label, from_written));
         };
         if target == path {
-            let label = written.or(heading).unwrap_or(file_stem(path)).to_owned();
+            let (label, from_written) = match written {
+                Some(w) => (w.to_owned(), true),
+                None => (heading.unwrap_or(file_stem(path)).to_owned(), false),
+            };
+            let rendered_label = format_label(&label, from_written);
             return Some(match heading {
                 Some(heading) => {
-                    format!("[{}](#{})", escape_label(&label), self.anchor(Some(body), &target, heading))
+                    format!("[{rendered_label}](#{})", self.anchor(Some(body), &target, heading))
                 }
-                None => escape_label(&label),
+                None => rendered_label,
             });
         }
-        let label = written.map_or_else(|| default_label(file_stem(&target), heading), str::to_owned);
+        let (label, from_written) = match written {
+            Some(w) => (w.to_owned(), true),
+            None => (default_label(file_stem(&target), heading), false),
+        };
+        let rendered_label = format_label(&label, from_written);
         let Some(mut url) = self.host.note_url(&target) else {
             warnings.push(format!(
                 "`{raw}` links to `{target}`, which has no HedgeDoc note on this server; HedgeDoc shows its label"
             ));
-            return Some(escape_label(&label));
+            return Some(rendered_label);
         };
         if let Some(heading) = heading {
             url.push('#');
             url.push_str(&self.anchor(None, &target, heading));
         }
-        Some(format!("[{}]({url})", escape_label(&label)))
+        Some(format!("[{rendered_label}]({url})"))
     }
 
     /// An embedded file: its upload when HedgeDoc has it, else its label.
     /// An embed without alt text is an image without one, as HedgeDoc
     /// pastes them, so the two forms map onto each other exactly.
     fn render_file(&self, target: Option<&str>, link: &Link) -> String {
-        if let Some(url) = target.and_then(|target| self.host.upload_url(target)) {
-            let (alt, size) = match link.label.as_deref() {
-                Some(text) if link.wiki => match obsidian_size(text) {
-                    Some(size) => (String::new(), Some(size)),
-                    None => match text.rsplit_once('|') {
-                        Some((alt, size)) if obsidian_size(size).is_some() => (alt.to_owned(), obsidian_size(size)),
-                        _ => (text.to_owned(), None),
-                    },
-                },
-                Some(text) => match text.rsplit_once('|') {
+        let (alt, size) = match link.label.as_deref() {
+            Some(text) if link.wiki => match obsidian_size(text) {
+                Some(size) => (String::new(), Some(size)),
+                None => match text.rsplit_once('|') {
                     Some((alt, size)) if obsidian_size(size).is_some() => (alt.to_owned(), obsidian_size(size)),
-                    _ => (text.to_owned(), split_image_size(&link.destination).1),
+                    _ => (text.to_owned(), None),
                 },
-                None => (String::new(), None),
-            };
+            },
+            Some(text) => match text.rsplit_once('|') {
+                Some((alt, size)) if obsidian_size(size).is_some() => (alt.to_owned(), obsidian_size(size)),
+                _ => (text.to_owned(), split_image_size(&link.destination).1),
+            },
+            None => (String::new(), None),
+        };
+        if let Some(url) = target.and_then(|target| self.host.upload_url(target)) {
             let alt = if alt.is_empty() || !link.wiki { alt } else { escape_label(&alt) };
             return image(&alt, &url, size);
         }
-        let name = link
-            .label
-            .clone()
-            .filter(|label| !label.trim().is_empty() && obsidian_size(label).is_none())
-            .unwrap_or_else(|| file_name(target.unwrap_or(&link.target)).to_owned());
-        format!("{} (in the vault)", escape_label(&name))
+        let (name, from_written) = if !alt.trim().is_empty() {
+            (alt, true)
+        } else {
+            (file_name(target.unwrap_or(&link.target)).to_owned(), false)
+        };
+        let label = if from_written && !link.wiki { name } else { escape_label(&name) };
+        format!("{label} (in the vault)")
     }
 
     /// The id HedgeDoc gives the heading of `target` a link names: that of
@@ -492,6 +530,35 @@ impl Links<'_> {
             }),
         };
         found.unwrap_or_else(|| heading_id(heading, self.header_style))
+    }
+
+    /// Translate a new remote text back into the host's form using the agreed
+    /// `rendering`, skipping changes inside fenced code blocks, comments, and
+    /// math spans in `remote`.
+    pub fn pull(&self, path: &str, rendering: &Rendering, remote: &str) -> String {
+        let skipped = skipped_ranges(remote);
+        rendering.to_host_with_range(remote, |text, range| {
+            if skipped.iter().any(|s| s.start <= range.start && s.end >= range.end) {
+                return text.to_owned();
+            }
+            // If a skipped block opened before this group and closes inside it,
+            // leave the skipped prefix untouched.
+            let prefix_skip = skipped
+                .iter()
+                .filter(|s| s.start < range.start && s.end > range.start)
+                .map(|s| (s.end - range.start).min(text.len()))
+                .max()
+                .unwrap_or(0);
+            if prefix_skip == 0 {
+                return self.unrender(path, remote, text);
+            }
+            // Advance to a char boundary if placeholders shifted offsets.
+            let mut split = prefix_skip;
+            while split < text.len() && !text.is_char_boundary(split) {
+                split += 1;
+            }
+            format!("{}{}", &text[..split], self.unrender(path, remote, &text[split..]))
+        })
     }
 
     /// Text someone changed in HedgeDoc, in host terms: links to notes bound
@@ -529,22 +596,28 @@ impl Links<'_> {
             let heading = heading_for(body, &percent_decode(anchor), self.header_style)?;
             return Some(self.host_link(path, path, Some(&heading), label));
         }
-        let rest = destination.strip_prefix(self.server_url)?.strip_prefix('/')?;
+        let rest = destination.strip_prefix(self.server_url.trim_end_matches('/'))?.strip_prefix('/')?;
         let (id, anchor) = rest.split_once('#').map_or((rest, None), |(id, anchor)| (id, Some(anchor)));
         let id = id.split_once('?').map_or(id, |(id, _)| id);
         if id.is_empty() || id.contains('/') {
             return None;
         }
         let target = self.host.note_for(&percent_decode(id))?;
-        let heading = anchor.and_then(|anchor| {
-            let anchor = percent_decode(anchor);
-            if target == path {
-                return heading_for(body, &anchor, self.header_style);
+        let heading = match anchor {
+            None => None,
+            Some(anchor) => {
+                let anchor = percent_decode(anchor);
+                let found = if target == path {
+                    heading_for(body, &anchor, self.header_style)
+                } else {
+                    self.host.heading_texts(&target).and_then(|texts| {
+                        let ids = heading_ids(&texts, self.header_style);
+                        texts.into_iter().zip(ids).find(|(_, id)| *id == anchor).map(|(text, _)| text.trim().to_owned())
+                    })
+                };
+                Some(found?)
             }
-            let texts = self.host.heading_texts(&target)?;
-            let ids = heading_ids(&texts, self.header_style);
-            texts.into_iter().zip(ids).find(|(_, id)| *id == anchor).map(|(text, _)| text.trim().to_owned())
-        });
+        };
         Some(self.host_link(path, &target, heading.as_deref(), label))
     }
 
@@ -562,9 +635,9 @@ impl Links<'_> {
             heading => label_text == default_label(stem, heading),
         };
         let wikilink = self.host.style() == LinkStyle::Wikilink
-            && !label_text.contains('|')
-            && !label_text.contains("]]")
-            && !label_text.contains('\n');
+            && wikilink_safe(&target_text)
+            && heading.is_none_or(wikilink_safe)
+            && wikilink_safe(&label_text);
         if wikilink {
             let mut inner = target_text;
             if let Some(heading) = heading {
@@ -583,7 +656,7 @@ impl Links<'_> {
             destination.push('#');
             destination.push_str(heading);
         }
-        format!("[{label}]({})", destination.replace(' ', "%20"))
+        format!("[{label}]({})", encode_markdown_destination(&destination))
     }
 
     /// A host embed of the file `file` in the note `source`, with HedgeDoc's
@@ -592,29 +665,43 @@ impl Links<'_> {
         let target = self.host.link_target(source, file);
         let alt_text = unescape_label(alt);
         let named = !alt_text.is_empty();
-        if self.host.style() == LinkStyle::Wikilink
-            && !alt_text.contains('|')
-            && !alt_text.contains("]]")
-            && !alt_text.contains('\n')
-        {
+        let size_text = size.map(obsidian_size_text).filter(|s| !s.is_empty());
+        if self.host.style() == LinkStyle::Wikilink && wikilink_safe(&target) && wikilink_safe(&alt_text) {
             let mut inner = target;
             if named {
                 inner.push('|');
                 inner.push_str(&alt_text);
             }
-            if let Some(size) = size {
+            if let Some(size_text) = size_text {
                 inner.push('|');
-                inner.push_str(&obsidian_size_text(size));
+                inner.push_str(&size_text);
             }
             return format!("![[{inner}]]");
         }
         let mut label = if named { alt.to_owned() } else { String::new() };
-        if let Some(size) = size {
+        if let Some(size_text) = size_text {
             label.push('|');
-            label.push_str(&obsidian_size_text(size));
+            label.push_str(&size_text);
         }
-        format!("![{label}]({})", target.replace(' ', "%20"))
+        format!("![{label}]({})", encode_markdown_destination(&target))
     }
+}
+
+fn wikilink_safe(text: &str) -> bool {
+    !text.contains('|') && !text.contains("[[") && !text.contains("]]") && !text.contains('\n')
+}
+
+fn encode_markdown_destination(dest: &str) -> String {
+    let mut out = String::with_capacity(dest.len());
+    for c in dest.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Whether a path names a note (`.md`).
@@ -633,33 +720,14 @@ fn is_file(target: &str) -> bool {
     })
 }
 
-/// Obsidian's size after an embed's `|`: `200` or `200x100`.
+/// Obsidian's size after an embed's `|`: `200`, `200x100`, `0x100`, or `x100`.
 pub fn obsidian_size(text: &str) -> Option<ImageSize> {
-    let text = text.trim();
-    let (width, height) = text.split_once('x').unwrap_or((text, ""));
-    let number = |value: &str| -> Option<Option<u32>> {
-        if value.is_empty() {
-            Some(None)
-        } else {
-            value.parse::<u32>().ok().filter(|v| *v > 0).map(Some)
-        }
-    };
-    let size = ImageSize { width: number(width)?, height: number(height)? };
-    (size.width.is_some() || size.height.is_some()).then_some(size)
+    ImageSize::parse_obsidian(text)
 }
 
-/// Obsidian's form of a size: `200` or `200x100`.
+/// Obsidian's form of a size: `200`, `200x100`, or `0x100`.
 pub fn obsidian_size_text(size: ImageSize) -> String {
-    match (size.width, size.height) {
-        (Some(width), None) => width.to_string(),
-        (width, height) => {
-            format!(
-                "{}x{}",
-                width.map_or_else(String::new, |v| v.to_string()),
-                height.map_or_else(String::new, |v| v.to_string())
-            )
-        }
-    }
+    size.to_obsidian()
 }
 
 /// The two forms of an agreed pair, `host` and `remote`, as a [`Rendering`]
@@ -668,72 +736,116 @@ pub fn obsidian_size_text(size: ImageSize) -> String {
 /// or the host does not push): a later remote change elsewhere still maps
 /// into the host, and one on those lines is unrendered.
 pub fn diff_rendering(host: &str, remote: &str) -> Rendering {
-    // Differing regions as (host range, remote range); between them the two
-    // texts are equal.
-    let mut raw: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    // Collect unchanged (Retain) slices where `host[h] == remote[r]`, then
+    // trim each to complete lines so every gap between them is whole-line
+    // aligned on both sides.
+    let mut same: Vec<(Range<usize>, Range<usize>)> = Vec::new();
     let (mut host_pos, mut remote_pos) = (0, 0);
-    let mut open: Option<(usize, usize)> = None;
     for op in diff(host, remote).ops() {
         match op {
             Op::Retain(units) => {
-                if let Some((host_start, remote_start)) = open.take() {
-                    raw.push((host_start..host_pos, remote_start..remote_pos));
-                }
                 let end = advance_utf16(host, host_pos, *units);
-                remote_pos += end - host_pos;
+                let len = end - host_pos;
+                if len > 0 {
+                    same.push((host_pos..end, remote_pos..remote_pos + len));
+                }
                 host_pos = end;
+                remote_pos += len;
             }
-            Op::Insert(text) => {
-                open.get_or_insert((host_pos, remote_pos));
-                remote_pos += text.len();
-            }
-            Op::Delete(units) => {
-                open.get_or_insert((host_pos, remote_pos));
-                host_pos = advance_utf16(host, host_pos, *units);
-            }
+            Op::Insert(text) => remote_pos += text.len(),
+            Op::Delete(units) => host_pos = advance_utf16(host, host_pos, *units),
         }
     }
-    if let Some((host_start, remote_start)) = open {
-        raw.push((host_start..host.len(), remote_start..remote.len()));
-    }
-    // Widened to whole lines (the text around a region is the same on both
-    // sides up to the next region, which a widened region then meets and
-    // takes in), and never empty on HedgeDoc's side.
-    let mut regions: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    for (host_range, remote_range) in raw {
-        let back = host_range.start - line_start(host, host_range.start);
-        let ahead = line_end(host, host_range.end) - host_range.end;
-        let mut region = (
-            host_range.start - back..host_range.end + ahead,
-            remote_range.start - back.min(remote_range.start)..(remote_range.end + ahead).min(remote.len()),
-        );
-        if region.1.is_empty() {
-            if region.1.end < remote.len() {
-                let more = line_end(remote, region.1.end + 1) - region.1.end;
-                region.0.end += more;
-                region.1.end += more;
-            } else if region.1.start > 0 {
-                let less = region.1.start - line_start(remote, region.1.start - 1);
-                region.0.start -= less;
-                region.1.start -= less;
-            }
+    let at_line_start = |s: &str, p: usize| p == 0 || s.as_bytes().get(p - 1) == Some(&b'\n');
+    let mut whole: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    for (h, r) in same {
+        let slice = &host[h.clone()];
+        let lead = if at_line_start(host, h.start) && at_line_start(remote, r.start) {
+            0
+        } else {
+            let Some(nl) = slice.find('\n') else { continue };
+            nl + 1
+        };
+        let slice = &slice[lead..];
+        let kept_len = if slice.is_empty() {
+            0
+        } else if (h.end == host.len() && r.end == remote.len()) || slice.ends_with('\n') {
+            slice.len()
+        } else {
+            slice.rfind('\n').map_or(0, |nl| nl + 1)
+        };
+        if kept_len == 0 && lead == 0 {
+            continue;
         }
-        match regions.last_mut() {
-            Some(last) if region.0.start < last.0.end || region.1.start < last.1.end => {
-                last.0.end = last.0.end.max(region.0.end);
-                last.1.end = last.1.end.max(region.1.end);
+        let h_start = h.start + lead;
+        let r_start = r.start + lead;
+        whole.push((h_start..h_start + kept_len, r_start..r_start + kept_len));
+    }
+    // Ensure no differing gap is empty on HedgeDoc's side (when `remote` is
+    // non-empty) by borrowing one whole line from an adjacent unchanged block.
+    if !remote.is_empty() {
+        let mut i = 0;
+        loop {
+            let prev_h = if i == 0 { 0 } else { whole[i - 1].0.end };
+            let prev_r = if i == 0 { 0 } else { whole[i - 1].1.end };
+            let (next_h, next_r) =
+                if i < whole.len() { (whole[i].0.start, whole[i].1.start) } else { (host.len(), remote.len()) };
+            if prev_h < next_h && prev_r == next_r {
+                if i < whole.len() {
+                    // Borrow the first line of `whole[i]` (or remove a 0-length line boundary).
+                    let slice = &host[whole[i].0.clone()];
+                    if slice.is_empty() {
+                        whole.remove(i);
+                        continue;
+                    }
+                    let take = slice.find('\n').map_or(slice.len(), |nl| nl + 1);
+                    whole[i].0.start += take;
+                    whole[i].1.start += take;
+                    if whole[i].0.is_empty() {
+                        whole.remove(i);
+                        continue;
+                    }
+                } else if i > 0 {
+                    // At the end: borrow the last line of `whole[i - 1]` (or remove a 0-length boundary).
+                    let slice = &host[whole[i - 1].0.clone()];
+                    if slice.is_empty() {
+                        whole.remove(i - 1);
+                        i -= 1;
+                        continue;
+                    }
+                    let body = slice.strip_suffix('\n').unwrap_or(slice);
+                    let line_start = body.rfind('\n').map_or(0, |nl| nl + 1);
+                    let take = slice.len() - line_start;
+                    whole[i - 1].0.end -= take;
+                    whole[i - 1].1.end -= take;
+                    if whole[i - 1].0.is_empty() {
+                        whole.remove(i - 1);
+                        i -= 1;
+                        continue;
+                    }
+                }
             }
-            _ => regions.push(region),
+            if i == whole.len() {
+                break;
+            }
+            i += 1;
         }
     }
     let mut rendering = Rendering::new();
-    let mut done = 0;
-    for (host_range, remote_range) in regions {
-        rendering.push_same(&host[done..host_range.start]);
-        rendering.push_span(&host[host_range.clone()], &remote[remote_range]);
-        done = host_range.end;
+    let (mut h_done, mut r_done) = (0, 0);
+    for (h, r) in whole {
+        if h_done < h.start || r_done < r.start {
+            rendering.push_span(&host[h_done..h.start], &remote[r_done..r.start]);
+        }
+        if !h.is_empty() {
+            rendering.push_same(&host[h.clone()]);
+        }
+        h_done = h.end;
+        r_done = r.end;
     }
-    rendering.push_same(&host[done..]);
+    if h_done < host.len() || r_done < remote.len() {
+        rendering.push_span(&host[h_done..], &remote[r_done..]);
+    }
     rendering
 }
 
@@ -750,20 +862,6 @@ pub fn agree(rendered: Rendering, host: &str, remote: &str) -> Rendering {
         return same;
     }
     diff_rendering(host, remote)
-}
-
-/// Where the line holding `pos` starts.
-fn line_start(text: &str, pos: usize) -> usize {
-    text[..pos].rfind('\n').map_or(0, |index| index + 1)
-}
-
-/// Where the line holding `pos` ends, after its newline; `pos` itself when
-/// it is at a line start.
-fn line_end(text: &str, pos: usize) -> usize {
-    if pos == 0 || text.as_bytes().get(pos - 1) == Some(&b'\n') {
-        return pos;
-    }
-    text[pos..].find('\n').map_or(text.len(), |index| pos + index + 1)
 }
 
 /// The byte offset `units` UTF-16 code units after `from`.
@@ -858,7 +956,11 @@ fn file_name(path: &str) -> &str {
 
 fn file_stem(path: &str) -> &str {
     let name = file_name(path);
-    name.strip_suffix(".md").unwrap_or(name)
+    if is_note(name) {
+        &name[..name.len() - 3]
+    } else {
+        name
+    }
 }
 
 #[cfg(test)]
@@ -1022,6 +1124,74 @@ mod tests {
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(obsidian_size_text(obsidian_size("200").unwrap()), "200");
         assert_eq!(obsidian_size_text(obsidian_size("200x100").unwrap()), "200x100");
+        assert_eq!(obsidian_size_text(obsidian_size("0x100").unwrap()), "0x100");
+        assert_eq!(obsidian_size_text(ImageSize::default()), "");
         assert!(obsidian_size("Caption").is_none());
+    }
+
+    #[test]
+    fn diff_rendering_handles_utf8_and_asymmetric_hunks() {
+        for (host, remote) in [
+            ("extra\nü\n", "ü\n"),
+            ("x z yyyyyy\n012345\n", "aaaaaaaaaa z b\n012345\n"),
+            ("x z yyyyyy\n0123ü\n", "aaaaaaaaaa z b\n0123ü\n"),
+            ("extra\nk\n", "kbbbbbbbbb\n"),
+            ("x k\nextra\n", "xxxxxxxxxx k\n"),
+            ("host only\n", ""),
+            ("", "remote only\n"),
+        ] {
+            let r = diff_rendering(host, remote);
+            assert_eq!(r.host(), host, "host mismatch for ({host:?}, {remote:?})");
+            assert_eq!(r.remote(), remote, "remote mismatch for ({host:?}, {remote:?})");
+            if !remote.is_empty() {
+                assert!(r.spans().iter().all(|s| !s.remote.is_empty()), "empty remote span for ({host:?}, {remote:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_escapes_inline_fences_code_blocks_and_embeds() {
+        let vault = Vault::new();
+        let l = links(&vault);
+        // Markdown links are not double-escaped, empty labels fall back, ![]() is left alone.
+        let body = "[a \\[b\\]](Notes.md) [](Notes.md) ![]() ![[doc.pdf|My doc|200]]";
+        let (r, _) = l.render("Other.md", body);
+        assert_eq!(
+            r.remote(),
+            "[a \\[b\\]](https://md.example/notes) [Notes](https://md.example/notes) ![]() My doc (in the vault)"
+        );
+
+        // 3-backtick inline code at line start does not swallow following links; CRLF breaks inline code.
+        let body = "```code```\n[[Notes]]\r\n`unclosed\r\n\r\n[[Plan]]\n\\`not code` [[Notes]]";
+        let found: Vec<_> = parse_links(body).into_iter().map(|lk| lk.text(body)).collect();
+        assert_eq!(found, ["[[Notes]]", "[[Plan]]", "[[Notes]]"]);
+
+        // pull skips edits inside fenced code blocks in HedgeDoc.
+        let host = "```md\nhello\n```\n[[Notes]]\n";
+        let (rendered, _) = l.render("Plan.md", host);
+        let edited = rendered.remote().replace("hello", "[Notes](https://md.example/notes)");
+        assert_eq!(l.pull("Plan.md", &rendered, &edited), "```md\n[Notes](https://md.example/notes)\n```\n[[Notes]]\n");
+
+        // Unrecognized #anchor on another bound note is preserved; trailing slash on server_url works.
+        let l_slash = Links { host: &vault, server_url: "https://md.example/", header_style: HeaderStyle::KeepCase };
+        assert_eq!(
+            l_slash.unrender("Plan.md", "", "[x](https://md.example/notes#Missing)"),
+            "[x](https://md.example/notes#Missing)"
+        );
+        assert_eq!(l_slash.unrender("Plan.md", "", "[Notes](https://md.example/notes)"), "[[Notes]]");
+
+        // Unparseable wikilink characters fall back to Markdown with escaped parens.
+        assert_eq!(l.unrender("Plan.md", "", "[a \\[\\[b](https://md.example/notes)"), "[a \\[\\[b](Notes.md)");
+        let mut md_vault = Vault::new();
+        md_vault.style = LinkStyle::Markdown;
+        md_vault.notes.insert("Notes.md", "# 1) First\n");
+        let l_md = links(&md_vault);
+        assert_eq!(
+            l_md.unrender("Plan.md", "", "[Notes > 1) First](https://md.example/notes#1-First)"),
+            "[Notes > 1) First](Notes.md#1%29%20First)"
+        );
+
+        // embedded_files deduplicates and resolves before checking extension.
+        assert_eq!(l.embedded_files("Plan.md", "![[photo.png]] ![[photo.png]]"), vec!["img/photo.png"]);
     }
 }

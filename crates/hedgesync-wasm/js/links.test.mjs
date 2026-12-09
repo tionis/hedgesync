@@ -53,3 +53,27 @@ test('without a pair the whole text is unrendered', () => {
     'A [[Notes#Next steps|x]]\n',
   );
 });
+
+test('agree_links diff path, markdown style, header styles, warnings, and errors', () => {
+  // Divergent host/remote goes through diff_rendering and keeps untouched lines.
+  const pair = wasm.agree_links(vault, options, 'Plan.md', 'Line 1 [[Notes]]\nLine 2\n', 'Line 1 custom\nLine 2\n');
+  assert.equal(
+    wasm.pull_links(vault, options, 'Plan.md', pair, 'Line 1 custom\nLine 2 edited\n'),
+    'Line 1 [[Notes]]\nLine 2 edited\n',
+  );
+
+  // Markdown style + gfm headerStyle + warnings for unresolved links.
+  const mdVault = { ...vault, style() { return 'markdown'; } };
+  const gfm = JSON.stringify({ serverUrl: 'https://md.example/', headerStyle: 'gfm' });
+  const rendered = JSON.parse(wasm.render_links(mdVault, gfm, 'Plan.md', '[[Notes#Next steps]] [[Missing]]\n'));
+  assert.equal(rendered.remote, '[Notes > Next steps](https://md.example/notes#next-steps) Missing\n');
+  assert.equal(rendered.warnings.length, 1);
+  assert.equal(
+    wasm.pull_links(mdVault, gfm, 'Plan.md', '', '[Notes](https://md.example/notes)\n'),
+    '[Notes](Notes.md)\n',
+  );
+
+  // Invalid options and pairs throw cleanly.
+  assert.throws(() => wasm.render_links(vault, '{}', 'Plan.md', 'x'));
+  assert.throws(() => wasm.pull_links(vault, options, 'Plan.md', '{bad', 'x'));
+});

@@ -29,12 +29,18 @@ pub fn pipe(line: &str, input: &str, timeout: Duration) -> Result<String, String
 
 /// Run a command with `input` on stdin; its stdout, or why it failed.
 pub fn run(mut cmd: Command, input: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
+    let mut group = ProcessGroup(Some(child.id()));
     let mut stdin = child.stdin.take().unwrap();
     let input = input.to_vec();
     let writer = std::thread::spawn(move || {
@@ -55,9 +61,11 @@ pub fn run(mut cmd: Command, input: &[u8], timeout: Duration) -> Result<Vec<u8>,
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            group.0 = None;
             break status;
         }
         if Instant::now() >= deadline {
+            group.kill_hard();
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("timed out after {}s", timeout.as_secs_f32()));

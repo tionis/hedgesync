@@ -54,9 +54,17 @@ fn lines(s: Option<String>) -> Option<Vec<String>> {
 
 /// A file in a fresh temporary directory, removed afterwards.
 fn with_temp_file<T>(name: &str, f: impl FnOnce(&std::path::Path) -> T) -> T {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("hedgesync-clip-{}-{nanos:x}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    let mut buf = [0u8; 8];
+    let _ = getrandom::fill(&mut buf);
+    let rand: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = std::env::temp_dir().join(format!("hedgesync-clip-{}-{rand}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let _ = builder.create(&dir);
     let out = f(&dir.join(name));
     let _ = std::fs::remove_dir_all(&dir);
     out
@@ -172,7 +180,7 @@ impl SystemClipboard {
 
     pub fn supports_images(&self) -> bool {
         match &self.backend {
-            Backend::Custom { image_paste, .. } => image_paste.is_some(),
+            Backend::Custom { image_copy, image_paste, .. } => image_copy.is_some() || image_paste.is_some(),
             Backend::Xsel => false,
             _ => true,
         }

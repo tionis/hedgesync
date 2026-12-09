@@ -41,7 +41,7 @@ pub struct HttpOptions {
 
 pub fn is_loopback(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    host == "localhost" || host == "::1" || host.starts_with("127.")
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// "8788", "0.0.0.0:8788" or "[::1]:8788" to host and port.
@@ -217,7 +217,7 @@ pub async fn serve(tools: Arc<Tools>, options: HttpOptions) -> Result<Running, S
                     let body = axum::body::to_bytes(body, 64 * 1024).await.unwrap_or_default();
                     let body = String::from_utf8_lossy(&body);
                     let query = parts.uri.query().unwrap_or("");
-                    if let Some(r) = oauth.route(&parts.method, parts.uri.path(), query, &body).await {
+                    if let Some(r) = oauth.route(&parts.method, parts.uri.path(), query, &body, &parts.headers).await {
                         return r;
                     }
                 }
@@ -248,6 +248,6 @@ mod tests {
     #[test]
     fn loopback_hosts() {
         assert!(is_loopback("127.0.0.1") && is_loopback("localhost") && is_loopback("::1") && is_loopback("[::1]"));
-        assert!(!is_loopback("0.0.0.0") && !is_loopback("example.com"));
+        assert!(!is_loopback("0.0.0.0") && !is_loopback("example.com") && !is_loopback("127.evil.com"));
     }
 }

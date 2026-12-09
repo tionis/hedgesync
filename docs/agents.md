@@ -94,13 +94,14 @@ URLs work on any server you are signed in to.
 | Group | Tool | |
 |---|---|---|
 | read | `list_notes` | Notes in your history: title, URL, tags |
-| read | `search_notes` | Matching lines across those notes (reports progress, can be cancelled) |
+| read | `search_notes` | Ranked full-text search with `query` (snippets, title/tag weighting) or matching lines with `pattern` (reports progress, can be cancelled) |
 | read | `read_note` | Live text with line numbers, who is in the note, whether it can edit; `section` or `lines` for part of a long note. Notes over 40,000 characters are cut, with an outline of their headings |
 | read | `wait_for_change` | Waits until people change the note (or until some text appears), returns a diff and who did it |
 | edit | `edit_note` | Replace exact text |
 | edit | `edit_section` | Replace, append to or prepend to the section under a heading, or add the section |
 | edit | `append_to_note` | Add text at the end |
 | edit | `write_note` | Replace everything (refused if the note changed since the agent read it) |
+| edit | `reply` | Answer a request pushed by `--channel` (replaces its placeholder quote; `final: false` for interim progress) |
 | create | `create_note` | A new note |
 
 Tools carry annotations (read-only, destructive, idempotent) and structured

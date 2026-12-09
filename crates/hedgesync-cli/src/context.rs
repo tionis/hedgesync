@@ -46,7 +46,7 @@ pub struct Context {
     pub json: bool,
     pub quiet: bool,
     cookie: Option<String>,
-    headers: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
     color: bool,
     pub color_stdout: bool,
     reconnect: bool,

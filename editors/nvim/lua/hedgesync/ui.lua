@@ -41,7 +41,7 @@ function M.cli(args, on_ok, opts)
   table.insert(cmd, "--json")
   local ok, err = pcall(vim.system, cmd, { text = true, stdin = opts.stdin or false }, function(r)
     vim.schedule(function()
-      local decoded, data = pcall(vim.json.decode, r.stdout or "")
+      local decoded, data = pcall(vim.json.decode, r.stdout or "", { luanil = { object = true } })
       if decoded and type(data) == "table" and data.success ~= false then
         return on_ok(data)
       end
@@ -126,8 +126,43 @@ function M.pick_server(arg, cb)
   end)
 end
 
-local function relative(ms)
-  local d = os.time() - math.floor((ms or 0) / 1000)
+local function to_epoch_secs(v)
+  if type(v) == "number" then
+    return math.floor(v / 1000)
+  end
+  if type(v) ~= "string" then
+    return nil
+  end
+  local y, mo, d, h, mi, s = v:match("^(%d%d%d%d)-(%d%d)-(%d%d)T(%d%d):(%d%d):(%d%d)")
+  if not y then
+    return nil
+  end
+  y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
+  if mo <= 2 then
+    y, mo = y - 1, mo + 12
+  end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local doy = math.floor((153 * (mo - 3) + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  local days = era * 146097 + doe - 719468
+  return days * 86400 + h * 3600 + mi * 60 + s
+end
+
+local function item_title(item)
+  local t = item.title or item.text
+  if type(t) == "string" and t ~= "" then
+    return t
+  end
+  return nil
+end
+
+local function relative(value)
+  local secs = to_epoch_secs(value)
+  if not secs or secs <= 0 then
+    return ""
+  end
+  local d = os.time() - secs
   if d < 60 then
     return "just now"
   elseif d < 3600 then
@@ -138,7 +173,7 @@ local function relative(ms)
     local days = math.floor(d / 86400)
     return days == 1 and "yesterday" or ("%d days ago"):format(days)
   end
-  return os.date("%Y-%m-%d", math.floor(ms / 1000))
+  return os.date("%Y-%m-%d", secs)
 end
 
 local function pad(text, width)
@@ -231,7 +266,7 @@ local function current_note()
   local view = views[api.nvim_get_current_buf()]
   if view and view.kind == "browse" then
     local item = item_under_cursor(api.nvim_get_current_buf())
-    return item and { url = item.url, title = item.text }
+    return item and { url = item.url, title = item_title(item) }
   elseif view and view.kind == "revisions" then
     return { url = view.url, title = view.title }
   end
@@ -263,11 +298,11 @@ local function draw_browse(buf)
   end
   local width = 20
   for _, item in ipairs(view.items or {}) do
-    width = math.max(width, math.min(50, vim.fn.strdisplaywidth(item.text or "")))
+    width = math.max(width, math.min(50, vim.fn.strdisplaywidth(item_title(item) or "")))
   end
   for _, item in ipairs(view.items or {}) do
     local pin = item.pinned and "★ " or "  "
-    local title = pad(item.text ~= "" and item.text or "(untitled)", width)
+    local title = pad(item_title(item) or "(untitled)", width)
     local time = pad(relative(item.time), 12)
     local tags = {}
     for _, t in ipairs(item.tags or {}) do
@@ -338,7 +373,7 @@ function M.browse(server)
       map(buf, "r", function()
         local item = item_under_cursor(buf)
         if item then
-          M.revisions(item.url, item.text)
+          M.revisions(item.url, item_title(item))
         end
       end, "revisions")
       map(buf, "y", function()
@@ -349,7 +384,7 @@ function M.browse(server)
       end, "copy URL")
       map(buf, "D", function()
         local item = item_under_cursor(buf)
-        if item and vim.fn.confirm(("Remove “%s” from your history? (The note itself stays.)"):format(item.text), "&Remove\n&Cancel", 2) == 1 then
+        if item and vim.fn.confirm(("Remove “%s” from your history? (The note itself stays.)"):format(item_title(item) or item.url), "&Remove\n&Cancel", 2) == 1 then
           M.cli({ "history-delete", item.url }, function()
             load_browse(buf, true)
           end)
@@ -393,7 +428,7 @@ function M.find(server)
           for _, t in ipairs(n.tags or {}) do
             table.insert(tags, "#" .. t)
           end
-          return (n.pinned and "★ " or "") .. (n.text ~= "" and n.text or n.id) .. "  " .. table.concat(tags, " ")
+          return (n.pinned and "★ " or "") .. (item_title(n) or n.id) .. "  " .. table.concat(tags, " ")
         end,
       }, function(choice)
         if choice then

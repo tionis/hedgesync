@@ -60,3 +60,18 @@ fn unchanged_notes_are_not_downloaded_again() {
     assert_ne!(newer.as_deref(), Some(etag.as_str()));
     assert_eq!(c.download_if_changed("missing", Some(&etag)).unwrap_err().kind(), ErrorKind::NotFound);
 }
+
+#[test]
+fn uploads_round_trip_with_spaces_limits_and_invalid_names() {
+    let server = TestServer::start();
+    let url = server.add_upload("a b.png", "image/png; charset=binary", b"PNGDATA");
+    let name = hedgesync_core::markdown::upload_name(server.url(), &url).expect("upload name");
+    assert_eq!(name, "1-a b.png");
+    let c = client(&server, None);
+    let got = c.run(c.api().download_upload(&name, Some(16))).unwrap();
+    assert_eq!(got.data, b"PNGDATA");
+    assert_eq!(got.content_type.as_deref(), Some("image/png"));
+    assert_eq!(c.run(c.api().download_upload(&name, Some(3))).unwrap_err().kind(), ErrorKind::TooLarge);
+    assert_eq!(c.run(c.api().download_upload("..", Some(16))).unwrap_err().kind(), ErrorKind::Protocol);
+    assert_eq!(c.run(c.api().download_upload("missing.png", Some(16))).unwrap_err().kind(), ErrorKind::NotFound);
+}

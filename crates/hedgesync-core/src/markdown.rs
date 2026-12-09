@@ -13,7 +13,7 @@
 //! heading containing them may get a different id than in the browser.
 
 /// How a server turns headings into ids: its `linkifyHeaderStyle` setting
-/// (see [`crate::api::ServerConfig`]).
+/// (see [`crate::api::Api::server_config`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HeaderStyle {
     /// HedgeDoc's default: case kept; duplicates get `1`, `2`, ... appended.
@@ -639,9 +639,13 @@ pub fn image(alt: &str, url: &str, size: Option<ImageSize>) -> String {
 /// MinIO, Azure, imgur or lutim they are elsewhere and this gives None.
 pub fn upload_name(server_url: &str, url: &str) -> Option<String> {
     let prefix = format!("{}/uploads/", server_url.trim_end_matches('/'));
-    let name = url.strip_prefix(&prefix)?;
-    let name = name.split(['?', '#']).next().unwrap_or_default();
-    (!name.is_empty() && !name.contains('/')).then(|| name.to_owned())
+    let raw = url.strip_prefix(&prefix)?;
+    let raw = raw.split(['?', '#']).next().unwrap_or_default();
+    if raw.is_empty() || raw.contains('/') {
+        return None;
+    }
+    let name = crate::links::percent_decode(raw);
+    (!name.is_empty() && !matches!(name.as_str(), "." | "..") && !name.contains(['/', '\\'])).then_some(name)
 }
 
 #[cfg(test)]
@@ -754,7 +758,19 @@ mod tests {
         let s = "https://md.example.com/";
         assert_eq!(upload_name(s, "https://md.example.com/uploads/abc.png").as_deref(), Some("abc.png"));
         assert_eq!(upload_name(s, "https://md.example.com/uploads/abc.png?x=1").as_deref(), Some("abc.png"));
+        assert_eq!(upload_name(s, "https://md.example.com/uploads/1-a%20b.png").as_deref(), Some("1-a b.png"));
+        assert_eq!(upload_name(s, "https://md.example.com/uploads/.."), None);
+        assert_eq!(upload_name(s, "https://md.example.com/uploads/%2e%2e"), None);
+        assert_eq!(upload_name(s, "https://md.example.com/uploads/a%2fb.png"), None);
         assert_eq!(upload_name(s, "https://md.example.com/abc"), None);
         assert_eq!(upload_name(s, "https://other.example.com/uploads/abc.png"), None);
+    }
+
+    #[test]
+    fn heading_ids_handles_duplicates_per_style() {
+        let texts = vec!["Setup".to_owned(), "Setup".to_owned(), "Setup1".to_owned()];
+        assert_eq!(heading_ids(&texts, HeaderStyle::KeepCase), ["Setup", "Setup1", "Setup11"]);
+        assert_eq!(heading_ids(&texts, HeaderStyle::LowerCase), ["setup", "setup1", "setup11"]);
+        assert_eq!(heading_ids(&texts, HeaderStyle::Gfm), ["setup", "setup-1", "setup1"]);
     }
 }

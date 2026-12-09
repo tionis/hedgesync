@@ -68,7 +68,11 @@ impl AsyncClient {
     }
 
     /// Send a call's request and parse the answer.
-    pub async fn run<T>(&self, call: Call<T>) -> Result<T> {
+    pub async fn run<T>(&self, mut call: Call<T>) -> Result<T> {
+        if let Some(err) = call.take_pre_error() {
+            return Err(err);
+        }
+        let max_bytes = call.max_response_bytes();
         let req = call.request();
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| Error::new(ErrorKind::Protocol, format!("bad HTTP method {}", req.method)))?;
@@ -79,14 +83,32 @@ impl AsyncClient {
         if let Some(body) = &req.body {
             builder = builder.body(body.clone());
         }
-        let resp = builder.send().await.map_err(crate::transport::http_error)?;
+        let mut resp = builder.send().await.map_err(crate::transport::http_error)?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = resp.bytes().await.map_err(crate::transport::http_error)?.to_vec();
+        let body = match max_bytes {
+            Some(max) => {
+                if status < 400 && resp.content_length().is_some_and(|len| len > max as u64) {
+                    return Err(Error::new(ErrorKind::TooLarge, "the response is larger than allowed"));
+                }
+                let mut buf = Vec::new();
+                while let Some(chunk) = resp.chunk().await.map_err(crate::transport::http_error)? {
+                    if status < 400 && buf.len().saturating_add(chunk.len()) > max {
+                        return Err(Error::new(ErrorKind::TooLarge, "the response is larger than allowed"));
+                    }
+                    buf.extend_from_slice(&chunk);
+                    if buf.len() > max {
+                        break;
+                    }
+                }
+                buf
+            }
+            None => resp.bytes().await.map_err(crate::transport::http_error)?.to_vec(),
+        };
         call.finish(&HttpResponse { status, headers, body })
     }
 

@@ -372,7 +372,8 @@ impl TestServer {
     pub fn add_upload(&self, name: &str, content_type: &str, data: &[u8]) -> String {
         let mut state = self.state();
         state.uploads.push((name.to_owned(), content_type.to_owned(), data.to_vec()));
-        format!("{}/uploads/{}-{name}", self.url(), state.uploads.len())
+        let segment = hedgesync_core::note_ref::encode_uri_component(&format!("{}-{name}", state.uploads.len()));
+        format!("{}/uploads/{segment}", self.url())
     }
 
     /// Images uploaded so far: (file name, content type, bytes).
@@ -723,7 +724,9 @@ fn route(req: &Request, shared: &Shared) -> Answer {
             Some((name, content_type, data)) => {
                 state.uploads.push((name.clone(), content_type, data));
                 let host = req.headers.get("host").cloned().unwrap_or_default();
-                json_answer(json!({ "link": format!("http://{host}/uploads/{}-{name}", state.uploads.len()) }))
+                let segment =
+                    hedgesync_core::note_ref::encode_uri_component(&format!("{}-{name}", state.uploads.len()));
+                json_answer(json!({ "link": format!("http://{host}/uploads/{segment}") }))
             }
             None => text(400, "Bad Request"),
         },

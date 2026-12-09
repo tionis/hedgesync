@@ -84,7 +84,16 @@ pub fn parse_note(spec: &str) -> Result<(String, NoteRef)> {
 }
 
 fn is_loopback(host: &str) -> bool {
-    host == "localhost" || host == "::1" || host.starts_with("127.")
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn host_only(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(authority)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
 }
 
 /// The time ("14:02") after a list marker, if any, at the start of the text.
@@ -264,6 +273,24 @@ async fn route(
         if !constant_time_eq(given.as_bytes(), token.as_bytes()) {
             return Err(HttpError::new(StatusCode::UNAUTHORIZED, "Missing or wrong token"));
         }
+    } else {
+        // Without a token, reject foreign Host / browser cross-site requests.
+        if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            if !is_loopback(host_only(host)) {
+                return Err(HttpError::new(StatusCode::FORBIDDEN, "Foreign Host header"));
+            }
+        }
+        if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            let ok = url::Url::parse(origin).ok().and_then(|u| u.host_str().map(is_loopback)).unwrap_or(false);
+            if !ok {
+                return Err(HttpError::new(StatusCode::FORBIDDEN, "Cross-origin requests are not allowed"));
+            }
+        }
+        if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            if !matches!(site, "same-origin" | "same-site" | "none") {
+                return Err(HttpError::new(StatusCode::FORBIDDEN, "Cross-site requests are not allowed"));
+            }
+        }
     }
     let parts: Vec<String> = uri.path().split('/').filter(|p| !p.is_empty()).map(percent_decode).collect();
     if parts.is_empty() && method == Method::GET {
@@ -362,16 +389,17 @@ impl Serve {
         }
         let shared = Arc::new(Shared { ctx: ctx.clone(), token: token.clone(), names: names.clone(), notes });
         let app = Router::new().fallback(route).layer(DefaultBodyLimit::max(MAX_BODY)).with_state(shared.clone());
-        let addr = if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
+        let bare_host = self.host.trim_start_matches('[').trim_end_matches(']');
+        let addr = if bare_host.contains(':') {
+            format!("[{bare_host}]:{}", self.port)
         } else {
-            format!("{}:{}", self.host, self.port)
+            format!("{bare_host}:{}", self.port)
         };
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
             .map_err(|e| CliError::new(format!("Cannot listen on {addr}: {e}")))?;
         let port = listener.local_addr().map_or(self.port, |a| a.port());
-        let shown = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        let shown = if bare_host.contains(':') { format!("[{bare_host}]") } else { bare_host.to_owned() };
         ctx.result(json!({ "action": "serve", "host": self.host, "port": port, "notes": names }), || {
             let extra = format!(
                 "({}{}; Ctrl+C stops)",

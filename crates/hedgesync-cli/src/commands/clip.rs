@@ -67,6 +67,7 @@ enum ClipCommand {
     },
     /// Copy text (the arguments, or stdin) into the note
     Copy {
+        /// Text to copy (joined with spaces; omit to read from stdin)
         text: Vec<String>,
         /// An image file (- for stdin) instead of text; uploaded to the server
         #[arg(short, long, value_name = "FILE")]
@@ -77,6 +78,7 @@ enum ClipCommand {
     },
     /// Print the newest entry, or the n-th
     Paste {
+        /// Which entry to print (1 is the newest)
         #[arg(default_value_t = 1)]
         n: usize,
         /// Write the entry (an image's bytes) to a file
@@ -182,17 +184,26 @@ fn upload_image(ctx: &Context, data: &[u8], name: &str) -> Result<String> {
 }
 
 /// An image entry's bytes (relative links resolve against the server).
-fn download_image(url: &str) -> Result<Vec<u8>> {
-    let base = url::Url::parse(&format!("{}/", clip_note()?.server_url)).map_err(|e| CliError::new(e.to_string()))?;
+fn download_image(ctx: &Context, url: &str) -> Result<Vec<u8>> {
+    let note = clip_note()?;
+    let base = url::Url::parse(&format!("{}/", note.server_url)).map_err(|e| CliError::new(e.to_string()))?;
     let absolute = base.join(url).map_err(|e| CliError::new(format!("Bad image link {url}: {e}")))?;
     let fail = |e: String| CliError::new(format!("Could not download {absolute}: {e}"));
-    let resp = reqwest::blocking::Client::builder()
+    let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|e| fail(e.to_string()))?
-        .get(absolute.as_str())
-        .send()
         .map_err(|e| fail(e.to_string()))?;
+    let mut req = client.get(absolute.as_str());
+    // Send session cookie and custom headers only to the HedgeDoc server's origin.
+    if absolute.origin() == base.origin() {
+        if let Some(cookie) = ctx.cookie_for(&note.server_url)? {
+            req = req.header(reqwest::header::COOKIE, cookie);
+        }
+        for (k, v) in &ctx.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    let resp = req.send().map_err(|e| fail(e.to_string()))?;
     if !resp.status().is_success() {
         return Err(fail(format!("HTTP {}", resp.status().as_u16())));
     }
@@ -373,7 +384,7 @@ fn paste(ctx: &Context, n: usize, output: Option<PathBuf>) -> Result<()> {
     // An image goes to a file, or to stdout when that is not a terminal.
     if let Some((_, url)) = &image {
         if output.is_some() || (!std::io::stdout().is_terminal() && !ctx.json) {
-            let png = download_image(url)?;
+            let png = download_image(ctx, url)?;
             match &output {
                 Some(path) => {
                     std::fs::write(path, &png)?;
@@ -466,7 +477,7 @@ fn watch(ctx: &Context, to_clipboard: bool, from_clipboard: bool, interval: Dura
                 last_note = Some(text.clone());
                 if to_clipboard && Some(&text) != last_system.as_ref() {
                     match clip_note::image(&text) {
-                        Some((_, url)) if system.supports_images() => match download_image(&url).and_then(|png| {
+                        Some((_, url)) if system.supports_images() => match download_image(ctx, &url).and_then(|png| {
                             system.copy_image(&png).map_err(CliError::new)?;
                             Ok(png)
                         }) {

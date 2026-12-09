@@ -51,19 +51,48 @@ type Parser<T> = Box<dyn FnOnce(&HttpResponse) -> Result<T> + Send>;
 /// One API call: send [`Call::request`], then hand the answer to [`Call::finish`].
 pub struct Call<T> {
     request: HttpRequest,
+    max_response_bytes: Option<usize>,
+    pre_error: Option<Error>,
     parse: Parser<T>,
 }
 
 impl<T> Call<T> {
     fn new(request: HttpRequest, parse: impl FnOnce(&HttpResponse) -> Result<T> + Send + 'static) -> Self {
-        Self { request, parse: Box::new(parse) }
+        Self { request, max_response_bytes: None, pre_error: None, parse: Box::new(parse) }
+    }
+
+    fn with_max_response_bytes(mut self, max_bytes: Option<usize>) -> Self {
+        self.max_response_bytes = max_bytes;
+        self
+    }
+
+    fn reject(request: HttpRequest, error: Error) -> Self {
+        Self {
+            request,
+            max_response_bytes: None,
+            pre_error: Some(error),
+            parse: Box::new(|_| unreachable!("pre_error is checked first")),
+        }
     }
 
     pub fn request(&self) -> &HttpRequest {
         &self.request
     }
 
+    /// Maximum response body size in bytes, when this call bounds it.
+    pub fn max_response_bytes(&self) -> Option<usize> {
+        self.max_response_bytes
+    }
+
+    #[cfg(any(feature = "blocking", feature = "tokio"))]
+    pub(crate) fn take_pre_error(&mut self) -> Option<Error> {
+        self.pre_error.take()
+    }
+
     pub fn finish(self, response: &HttpResponse) -> Result<T> {
+        if let Some(err) = self.pre_error {
+            return Err(err);
+        }
         (self.parse)(response)
     }
 }
@@ -486,6 +515,12 @@ impl Api {
     /// [`upload_name`](crate::markdown::upload_name)), refused when it is
     /// larger than `max_bytes`.
     pub fn download_upload(&self, name: &str, max_bytes: Option<usize>) -> Call<Upload> {
+        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) {
+            return Call::reject(
+                self.request("GET", "/uploads/"),
+                Error::new(ErrorKind::Protocol, format!("invalid upload name: {name:?}")),
+            );
+        }
         let path = format!("/uploads/{}", encode_uri_component(name));
         Call::new(self.request("GET", &path), move |resp| {
             check_status(resp.status, "download the upload")?;
@@ -496,9 +531,11 @@ impl Api {
                 data: resp.body.clone(),
                 content_type: resp
                     .header("content-type")
-                    .map(|value| value.split(';').next().unwrap_or_default().trim().to_owned()),
+                    .map(|value| value.split(';').next().unwrap_or_default().trim().to_owned())
+                    .filter(|ct| !ct.is_empty()),
             })
         })
+        .with_max_response_bytes(max_bytes)
     }
 
     /// Post credentials to the email (`/login`) or LDAP (`/auth/ldap`)

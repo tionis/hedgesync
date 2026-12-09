@@ -56,7 +56,7 @@ impl WasmSession {
             config.connect_timeout = d;
         }
         config.reconnect = o["reconnect"].as_bool().unwrap_or(true).then(Backoff::default);
-        config.max_note_len = o["maxNoteLen"].as_u64().map(|n| n as usize);
+        config.max_note_len = o["maxNoteLen"].as_u64().map(|n| n.min(usize::MAX as u64) as usize);
         Ok(WasmSession { inner: Session::new(config, ts(now)) })
     }
 
@@ -311,7 +311,7 @@ impl CallSpec {
 
     fn api(&self) -> Result<Api, JsError> {
         let mut api = Api::new(self.str("serverUrl")?, self.0["cookie"].as_str().map(str::to_owned));
-        api.max_note_len = self.0["maxNoteLen"].as_u64().map(|n| n as usize);
+        api.max_note_len = self.0["maxNoteLen"].as_u64().map(|n| n.min(usize::MAX as u64) as usize);
         Ok(api)
     }
 
@@ -436,51 +436,85 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "LinkHost")]
     pub type LinkHostJs;
 
-    #[wasm_bindgen(method)]
-    fn resolve(this: &LinkHostJs, source: &str, target: &str, wiki: bool) -> Option<String>;
-    #[wasm_bindgen(method, js_name = noteUrl)]
-    fn note_url(this: &LinkHostJs, path: &str) -> Option<String>;
-    #[wasm_bindgen(method, js_name = noteFor)]
-    fn note_for(this: &LinkHostJs, note_id: &str) -> Option<String>;
-    #[wasm_bindgen(method, js_name = headingTexts)]
-    fn heading_texts(this: &LinkHostJs, path: &str) -> Option<String>;
-    #[wasm_bindgen(method, js_name = linkTarget)]
-    fn link_target(this: &LinkHostJs, source: &str, path: &str) -> String;
-    #[wasm_bindgen(method)]
-    fn style(this: &LinkHostJs) -> String;
-    #[wasm_bindgen(method, js_name = uploadUrl)]
-    fn upload_url(this: &LinkHostJs, path: &str) -> Option<String>;
-    #[wasm_bindgen(method, js_name = uploadFile)]
-    fn upload_file(this: &LinkHostJs, source: &str, url: &str) -> Option<String>;
+    #[wasm_bindgen(method, catch)]
+    fn resolve(this: &LinkHostJs, source: &str, target: &str, wiki: bool) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = noteUrl)]
+    fn note_url(this: &LinkHostJs, path: &str) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = noteFor)]
+    fn note_for(this: &LinkHostJs, note_id: &str) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = headingTexts)]
+    fn heading_texts(this: &LinkHostJs, path: &str) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = linkTarget)]
+    fn link_target(this: &LinkHostJs, source: &str, path: &str) -> Result<String, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn style(this: &LinkHostJs) -> Result<String, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = uploadUrl)]
+    fn upload_url(this: &LinkHostJs, path: &str) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = uploadFile)]
+    fn upload_file(this: &LinkHostJs, source: &str, url: &str) -> Result<Option<String>, JsValue>;
 }
 
-impl hedgesync_core::links::LinkHost for LinkHostJs {
+/// Wraps [`LinkHostJs`] so any exception thrown by a JS callback is captured
+/// instead of unwinding through Rust without running destructors.
+struct CaughtHost<'a> {
+    inner: &'a LinkHostJs,
+    error: std::cell::RefCell<Option<String>>,
+}
+
+impl<'a> CaughtHost<'a> {
+    fn new(inner: &'a LinkHostJs) -> Self {
+        Self { inner, error: std::cell::RefCell::new(None) }
+    }
+
+    fn catch<T>(&self, res: Result<T, JsValue>) -> Option<T> {
+        match res {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let mut slot = self.error.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(e.as_string().unwrap_or_else(|| format!("{e:?}")));
+                }
+                None
+            }
+        }
+    }
+
+    fn check(&self) -> Result<(), JsError> {
+        match self.error.borrow_mut().take() {
+            Some(msg) => Err(JsError::new(&msg)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl hedgesync_core::links::LinkHost for CaughtHost<'_> {
     fn resolve(&self, source: &str, target: &str, wiki: bool) -> Option<String> {
-        LinkHostJs::resolve(self, source, target, wiki)
+        self.catch(LinkHostJs::resolve(self.inner, source, target, wiki)).flatten()
     }
     fn note_url(&self, path: &str) -> Option<String> {
-        LinkHostJs::note_url(self, path)
+        self.catch(LinkHostJs::note_url(self.inner, path)).flatten()
     }
     fn note_for(&self, note_id: &str) -> Option<String> {
-        LinkHostJs::note_for(self, note_id)
+        self.catch(LinkHostJs::note_for(self.inner, note_id)).flatten()
     }
     fn heading_texts(&self, path: &str) -> Option<Vec<String>> {
-        serde_json::from_str(&LinkHostJs::heading_texts(self, path)?).ok()
+        let json = self.catch(LinkHostJs::heading_texts(self.inner, path)).flatten()?;
+        serde_json::from_str(&json).ok()
     }
     fn link_target(&self, source: &str, path: &str) -> String {
-        LinkHostJs::link_target(self, source, path)
+        self.catch(LinkHostJs::link_target(self.inner, source, path)).unwrap_or_else(|| path.to_owned())
     }
     fn style(&self) -> hedgesync_core::links::LinkStyle {
-        match LinkHostJs::style(self).as_str() {
-            "markdown" => hedgesync_core::links::LinkStyle::Markdown,
+        match self.catch(LinkHostJs::style(self.inner)).as_deref() {
+            Some("markdown") => hedgesync_core::links::LinkStyle::Markdown,
             _ => hedgesync_core::links::LinkStyle::Wikilink,
         }
     }
     fn upload_url(&self, path: &str) -> Option<String> {
-        LinkHostJs::upload_url(self, path)
+        self.catch(LinkHostJs::upload_url(self.inner, path)).flatten()
     }
     fn upload_file(&self, source: &str, url: &str) -> Option<String> {
-        LinkHostJs::upload_file(self, source, url)
+        self.catch(LinkHostJs::upload_file(self.inner, source, url)).flatten()
     }
 }
 
@@ -514,8 +548,10 @@ fn pair_json(pair: &hedgesync_core::translate::Rendering) -> Value {
 #[wasm_bindgen]
 pub fn render_links(host: &LinkHostJs, options: &str, path: &str, body: &str) -> Result<String, JsError> {
     let (server_url, header_style) = link_options(options)?;
-    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    let caught = CaughtHost::new(host);
+    let links = hedgesync_core::links::Links { host: &caught, server_url: &server_url, header_style };
     let (rendering, warnings) = links.render(path, body);
+    caught.check()?;
     Ok(json!({ "remote": rendering.remote(), "pair": pair_json(&rendering).to_string(), "warnings": warnings })
         .to_string())
 }
@@ -526,12 +562,15 @@ pub fn render_links(host: &LinkHostJs, options: &str, path: &str, body: &str) ->
 #[wasm_bindgen]
 pub fn pull_links(host: &LinkHostJs, options: &str, path: &str, pair: &str, remote: &str) -> Result<String, JsError> {
     let (server_url, header_style) = link_options(options)?;
-    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    let caught = CaughtHost::new(host);
+    let links = hedgesync_core::links::Links { host: &caught, server_url: &server_url, header_style };
     let pair = if pair.is_empty() { hedgesync_core::translate::Rendering::default() } else { parse_pair(pair)? };
     if pair.remote() == remote {
         return Ok(pair.host().to_owned());
     }
-    Ok(pair.to_host(remote, |text| links.unrender(path, remote, text)))
+    let out = links.pull(path, &pair, remote);
+    caught.check()?;
+    Ok(out)
 }
 
 /// The pair of the host text `host_text` and HedgeDoc's `remote` agreed on
@@ -545,8 +584,10 @@ pub fn agree_links(
     remote: &str,
 ) -> Result<String, JsError> {
     let (server_url, header_style) = link_options(options)?;
-    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
+    let caught = CaughtHost::new(host);
+    let links = hedgesync_core::links::Links { host: &caught, server_url: &server_url, header_style };
     let (rendering, _) = links.render(path, host_text);
+    caught.check()?;
     Ok(pair_json(&hedgesync_core::links::agree(rendering, host_text, remote)).to_string())
 }
 
@@ -555,6 +596,9 @@ pub fn agree_links(
 #[wasm_bindgen]
 pub fn embedded_files(host: &LinkHostJs, options: &str, path: &str, body: &str) -> Result<String, JsError> {
     let (server_url, header_style) = link_options(options)?;
-    let links = hedgesync_core::links::Links { host, server_url: &server_url, header_style };
-    Ok(json!(links.embedded_files(path, body)).to_string())
+    let caught = CaughtHost::new(host);
+    let links = hedgesync_core::links::Links { host: &caught, server_url: &server_url, header_style };
+    let files = links.embedded_files(path, body);
+    caught.check()?;
+    Ok(json!(files).to_string())
 }

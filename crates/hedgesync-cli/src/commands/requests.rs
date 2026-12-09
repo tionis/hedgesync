@@ -189,7 +189,7 @@ impl Requests {
             Some(m) if !(m.is_finite() && m > 0.0) => {
                 return Err(CliError::new("--for takes a positive number of minutes"))
             }
-            Some(m) => Some(Duration::from_secs_f64(m * 60.0)),
+            Some(m) => Some(Duration::try_from_secs_f64(m * 60.0).map_err(|_| CliError::new("--for is out of range"))?),
             None => None,
         };
         let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -264,7 +264,7 @@ impl Requests {
                 pattern: regex,
                 instructions: None,
                 context: Vec::new(),
-                responder: Responder::Detached { timeout: Duration::from_secs(self.timeout * 60) },
+                responder: Responder::Detached { timeout: Duration::from_secs(self.timeout.saturating_mul(60)) },
                 url: url.clone(),
                 settle,
                 hold,

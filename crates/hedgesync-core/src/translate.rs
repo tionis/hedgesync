@@ -116,6 +116,13 @@ impl Rendering {
     ///
     /// An unchanged remote text gives back [`Rendering::host`].
     pub fn to_host(&self, remote: &str, mut unrender: impl FnMut(&str) -> String) -> String {
+        self.to_host_with_range(remote, |text, _| unrender(text))
+    }
+
+    /// Like [`Rendering::to_host`], also passing each changed group's byte
+    /// range in the new `remote` text so `unrender` can check surrounding
+    /// context (such as fenced code blocks).
+    pub fn to_host_with_range(&self, remote: &str, mut unrender: impl FnMut(&str, Range<usize>) -> String) -> String {
         let changes = changes(&self.remote, remote);
         if changes.is_empty() {
             return self.host.clone();
@@ -124,9 +131,11 @@ impl Rendering {
         let groups = self.groups(changes);
         let mut out = String::with_capacity(self.host.len() + remote.len() / 8);
         let mut host_done = 0;
+        let mut delta: isize = 0;
         for group in groups {
             let host_range = self.host_pos(group.range.start)..self.host_pos(group.range.end);
             out.push_str(&self.host[host_done..host_range.start]);
+            let remote_start = (group.range.start as isize + delta) as usize;
             // The group's new remote text, with untouched spans replaced
             // by placeholders.
             let mut text = String::new();
@@ -135,10 +144,12 @@ impl Rendering {
             for change in &group.changes {
                 self.base_piece(at..change.range.start, protect, &mut text, &mut kept);
                 text.push_str(&change.text);
+                delta += change.text.len() as isize - change.range.len() as isize;
                 at = change.range.end;
             }
             self.base_piece(at..group.range.end, protect, &mut text, &mut kept);
-            let unrendered = unrender(&text);
+            let remote_end = (group.range.end as isize + delta) as usize;
+            let unrendered = unrender(&text, remote_start..remote_end);
             for c in unrendered.chars() {
                 match placeholder_index(c).and_then(|i| kept.get(i)) {
                     Some(&span) => out.push_str(&self.host[self.spans[span].host.clone()]),
