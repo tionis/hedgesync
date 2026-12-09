@@ -23,6 +23,14 @@
   note's images. The test server serves uploads and can be seeded with
   `TestServer::add_upload`.
 
+### Fixed
+
+- `mcp`: results carry the `resultType: "complete"` discriminator that peers
+  on protocol revision 2026-07-28 require. Clients that probe with
+  `server/discover` and then speak that revision (OpenCode's default `auto`
+  negotiation) rejected `tools/list` for the missing field; peers on the
+  older `initialize` handshake still get it stripped.
+
 ## 3.3.1 (2026-12-04)
 
 ### Fixed

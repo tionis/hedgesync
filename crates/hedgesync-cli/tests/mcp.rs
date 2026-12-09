@@ -16,8 +16,10 @@ struct Mcp {
     next_id: u64,
     /// Notifications seen while waiting for responses.
     notifications: Vec<Value>,
-    /// The initialize result.
+    /// The initialize (or discovery) result.
     init: Value,
+    /// The 2026-07-28 request envelope, when the peer speaks that revision.
+    meta: Option<Value>,
 }
 
 fn cookie_file() -> std::path::PathBuf {
@@ -33,7 +35,7 @@ impl Mcp {
         Mcp::start_with(args, cookie, "2025-06-18")
     }
 
-    fn start_with(args: &[&str], cookie: Option<&str>, version: &str) -> Mcp {
+    fn spawn(args: &[&str], cookie: Option<&str>) -> Mcp {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hedgesync"));
         cmd.arg("mcp")
             .args(args)
@@ -55,7 +57,11 @@ impl Mcp {
                 let _ = tx.send(serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}")));
             }
         });
-        let mut mcp = Mcp { child, stdin, rx, next_id: 1, notifications: Vec::new(), init: Value::Null };
+        Mcp { child, stdin, rx, next_id: 1, notifications: Vec::new(), init: Value::Null, meta: None }
+    }
+
+    fn start_with(args: &[&str], cookie: Option<&str>, version: &str) -> Mcp {
+        let mut mcp = Mcp::spawn(args, cookie);
         let init = mcp.request(
             "initialize",
             json!({ "protocolVersion": version, "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }),
@@ -66,7 +72,31 @@ impl Mcp {
         mcp
     }
 
-    fn send(&mut self, message: Value) {
+    /// A 2026-07-28 peer: discovery instead of `initialize`, and every
+    /// request carries the revision and the client's capabilities in `_meta`.
+    fn start_2026(args: &[&str]) -> Mcp {
+        let mut mcp = Mcp::spawn(args, None);
+        mcp.meta = Some(json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }));
+        let init = mcp.request("server/discover", json!({}));
+        assert_eq!(init["result"]["resultType"], "complete", "{init}");
+        assert!(init["result"]["supportedVersions"].as_array().unwrap().iter().any(|v| v == "2026-07-28"), "{init}");
+        assert_eq!(init["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "hedgesync", "{init}");
+        mcp.init = init["result"].clone();
+        mcp
+    }
+
+    fn send(&mut self, mut message: Value) {
+        if let Some(meta) = &self.meta {
+            let params = message["params"].as_object_mut().expect("requests carry params");
+            let envelope = params.entry("_meta").or_insert_with(|| json!({}));
+            let envelope = envelope.as_object_mut().expect("_meta is an object");
+            for (key, value) in meta.as_object().unwrap() {
+                envelope.insert(key.clone(), value.clone());
+            }
+        }
         writeln!(self.stdin, "{message}").unwrap();
         self.stdin.flush().unwrap();
     }
@@ -194,6 +224,34 @@ fn tools_read_edit_and_wait() {
     assert!(resource["result"]["contents"][0]["text"].as_str().unwrap().ends_with("done"), "{resource}");
     let prompt = mcp.request("prompts/get", json!({ "name": "work_in_note", "arguments": { "url": url } }));
     assert!(prompt["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("until \"@agent\""));
+}
+
+#[test]
+fn results_carry_result_type_for_2026_peers() {
+    let server = TestServer::start();
+    server.add_note("plan", "# Plan\n\nText.\n");
+    let url = format!("{}/plan", server.url());
+    let mut mcp = Mcp::start_2026(&["--server", server.url()]);
+
+    let tools = mcp.request("tools/list", json!({}));
+    assert_eq!(tools["result"]["resultType"], "complete", "{tools}");
+    let call = mcp.request("tools/call", json!({ "name": "read_note", "arguments": { "url": url } }));
+    assert_eq!(call["result"]["resultType"], "complete", "{call}");
+    let resources = mcp.request("resources/list", json!({}));
+    assert_eq!(resources["result"]["resultType"], "complete", "{resources}");
+    let templates = mcp.request("resources/templates/list", json!({}));
+    assert_eq!(templates["result"]["resultType"], "complete", "{templates}");
+    let read = mcp.request("resources/read", json!({ "uri": url }));
+    assert_eq!(read["result"]["resultType"], "complete", "{read}");
+    let prompts = mcp.request("prompts/list", json!({}));
+    assert_eq!(prompts["result"]["resultType"], "complete", "{prompts}");
+    let prompt = mcp.request("prompts/get", json!({ "name": "work_in_note", "arguments": { "url": url } }));
+    assert_eq!(prompt["result"]["resultType"], "complete", "{prompt}");
+
+    // Peers on the older handshake keep the shape that predates the field.
+    let mut legacy = Mcp::start(&["--server", server.url()], None);
+    let tools = legacy.request("tools/list", json!({}));
+    assert!(tools["result"].get("resultType").is_none(), "{tools}");
 }
 
 #[test]

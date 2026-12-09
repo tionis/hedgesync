@@ -35,6 +35,16 @@ fn model<T: DeserializeOwned>(v: Value) -> T {
     serde_json::from_value(v).expect("MCP model JSON matches rmcp's types")
 }
 
+/// A complete result: `2026-07-28` peers require the `resultType`
+/// discriminator on every result, and rmcp strips it again for peers on
+/// the older `initialize` handshake. A result built from JSON without it
+/// (rather than with rmcp's constructors, which default to `"complete"`)
+/// would leave it out for every peer.
+fn complete(mut v: Value) -> Value {
+    v["resultType"] = json!("complete");
+    v
+}
+
 fn invalid(message: impl Into<String>) -> ErrorData {
     ErrorData::invalid_params(message.into(), None)
 }
@@ -164,7 +174,7 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let tools: Vec<Value> = self.scoped(&context).into_iter().map(Self::tool_json).collect();
-        Ok(model(json!({ "tools": tools })))
+        Ok(model(complete(json!({ "tools": tools }))))
     }
 
     async fn call_tool(
@@ -197,9 +207,9 @@ impl ServerHandler for Server {
                 if let (true, Some(s)) = (tool.output_schema.is_some(), r.structured) {
                     v["structuredContent"] = s;
                 }
-                model(v)
+                model(complete(v))
             }
-            Err(e) => model(json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true })),
+            Err(e) => model(complete(json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true }))),
         };
         Ok(result.into())
     }
@@ -210,7 +220,7 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         if !self.scoped_has(&context, "read_note") {
-            return Ok(model(json!({ "resources": [] })));
+            return Ok(model(complete(json!({ "resources": [] }))));
         }
         let notes: Vec<(String, String)> = match self.tools.history(None).await {
             Ok((_, notes)) => notes.into_iter().map(|n| (n.title, n.url)).collect(),
@@ -222,7 +232,7 @@ impl ServerHandler for Server {
             .take(100)
             .map(|(title, url)| json!({ "uri": url, "name": title, "mimeType": "text/markdown" }))
             .collect();
-        Ok(model(json!({ "resources": resources })))
+        Ok(model(complete(json!({ "resources": resources }))))
     }
 
     async fn list_resource_templates(
@@ -238,7 +248,7 @@ impl ServerHandler for Server {
         } else {
             json!([])
         };
-        Ok(model(json!({ "resourceTemplates": templates })))
+        Ok(model(complete(json!({ "resourceTemplates": templates }))))
     }
 
     async fn read_resource(
@@ -253,9 +263,9 @@ impl ServerHandler for Server {
         if self.http {
             self.tools.keep_open(&url, HTTP_RESOURCE_KEEP).await;
         }
-        let result: rmcp::model::ReadResourceResult = model(json!({
+        let result: rmcp::model::ReadResourceResult = model(complete(json!({
             "contents": [{ "uri": url, "mimeType": "text/markdown", "text": text, "_meta": { "title": title } }],
-        }));
+        })));
         Ok(result.into())
     }
 
@@ -376,7 +386,7 @@ impl ServerHandler for Server {
         } else {
             json!([])
         };
-        Ok(model(json!({ "prompts": prompts })))
+        Ok(model(complete(json!({ "prompts": prompts }))))
     }
 
     async fn get_prompt(
@@ -404,8 +414,9 @@ impl ServerHandler for Server {
             "People keep typing while you work: make small, targeted edits and read the note again if text you expected has moved.".into(),
         ]
         .join("\n");
-        let result: rmcp::model::GetPromptResult =
-            model(json!({ "messages": [{ "role": "user", "content": { "type": "text", "text": text } }] }));
+        let result: rmcp::model::GetPromptResult = model(complete(json!({
+            "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+        })));
         Ok(result.into())
     }
 }
