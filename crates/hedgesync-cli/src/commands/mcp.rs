@@ -158,7 +158,12 @@ impl Mcp {
                 return Err(CliError::new(format!("Unknown tool group: {}", unknown.join(", ")))
                     .hint(format!("Groups: {}", group_names())));
             }
-            groups = wanted.into_iter().filter_map(Group::parse).collect();
+            groups.clear();
+            for g in wanted.into_iter().filter_map(Group::parse) {
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
         }
         if self.read_only {
             groups.retain(|g| *g == Group::Read);
@@ -277,7 +282,7 @@ impl Mcp {
             if let Some(http) = http {
                 return serve_http(ctx, tools, http).await;
             }
-            let server = Server::new(tools.clone(), None, false);
+            let server = Server::new(tools.clone(), false);
             // One connection on stdio; it ends when the agent closes stdin.
             let running = server
                 .clone()
@@ -304,7 +309,7 @@ impl Mcp {
                 }
             })
             .await;
-            server.release().await;
+            server.release();
             tools.close_all().await;
             Ok(())
         })

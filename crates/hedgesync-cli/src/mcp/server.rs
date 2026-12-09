@@ -5,45 +5,31 @@
 //! Besides the tools, notes are resources (their URL is the resource URI),
 //! with change notifications for subscribed notes, and there is a prompt for
 //! working with people in a note.
-//!
-//! rmcp's model types are built from their JSON form: it follows the spec
-//! closely, and stays readable next to it.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, GetPromptRequestParams, GetPromptResponse,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerConfig, SubscribeRequestParams,
-    SubscriptionFilter, UnsubscribeRequestParams,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, ErrorData,
+    ExperimentalCapabilities, GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation,
+    InitializeRequestParams, InitializeResult, JsonObject, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams, ProgressNotificationParam, Prompt,
+    PromptArgument, PromptMessage, PromptsCapability, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ResourceUpdatedNotificationParam,
+    ResourcesCapability, Role, ServerCapabilities, ServerConfig, SubscribeRequestParams, SubscriptionFilter, Tool,
+    ToolAnnotations, UnsubscribeRequestParams,
 };
 use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler};
-use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use super::tools::{instructions, Group, ToolDef, ToolRun, Tools};
+use super::tools::{instructions, Group, PinGuard, ToolDef, ToolRun, Tools};
 
 /// How long a note read as a resource over HTTP stays open, so listeners
 /// hear about changes.
 const HTTP_RESOURCE_KEEP: Duration = Duration::from_secs(60 * 60);
-
-/// A model type from its JSON form.
-fn model<T: DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("MCP model JSON matches rmcp's types")
-}
-
-/// A complete result: `2026-07-28` peers require the `resultType`
-/// discriminator on every result, and rmcp strips it again for peers on
-/// the older `initialize` handshake. A result built from JSON without it
-/// (rather than with rmcp's constructors, which default to `"complete"`)
-/// would leave it out for every peer.
-fn complete(mut v: Value) -> Value {
-    v["resultType"] = json!("complete");
-    v
-}
 
 fn invalid(message: impl Into<String>) -> ErrorData {
     ErrorData::invalid_params(message.into(), None)
@@ -58,7 +44,6 @@ pub struct Scopes(pub Vec<Group>);
 #[derive(Clone)]
 pub struct Server {
     tools: Arc<Tools>,
-    enabled: Arc<Vec<ToolDef>>,
     http: bool,
     /// Notes 2025 clients subscribed to with resources/subscribe.
     legacy: Arc<Mutex<Legacy>>,
@@ -66,29 +51,24 @@ pub struct Server {
 
 #[derive(Default)]
 struct Legacy {
-    subscribed: BTreeSet<String>,
+    /// Canonical note URL -> (requested URIs to notify with, pin guard).
+    subscribed: HashMap<String, (BTreeSet<String>, PinGuard)>,
     forwarding: bool,
 }
 
 impl Server {
-    /// Only tools of `groups`, if given (e.g. the scopes of an OAuth token).
-    pub fn new(tools: Arc<Tools>, groups: Option<&[Group]>, http: bool) -> Self {
-        let enabled = tools.enabled().into_iter().filter(|t| groups.is_none_or(|g| g.contains(&t.group))).collect();
-        Server { tools, enabled: Arc::new(enabled), http, legacy: Arc::default() }
+    pub fn new(tools: Arc<Tools>, http: bool) -> Self {
+        Server { tools, http, legacy: Arc::default() }
     }
 
     fn has(&self, name: &str) -> bool {
-        self.enabled.iter().any(|t| t.name == name)
-    }
-
-    fn has_prompt(&self) -> bool {
-        self.has("wait_for_change") && self.has("edit_note")
+        self.tools.enabled().iter().any(|t| t.name == name)
     }
 
     /// The tools this request may use: over HTTP, limited by its token's scopes.
     fn scoped(&self, context: &RequestContext<RoleServer>) -> Vec<&ToolDef> {
         let scopes = context.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<Scopes>());
-        self.enabled.iter().filter(|t| scopes.is_none_or(|s| s.0.contains(&t.group))).collect()
+        self.tools.enabled().iter().filter(|t| scopes.is_none_or(|s| s.0.contains(&t.group))).collect()
     }
 
     fn scoped_has(&self, context: &RequestContext<RoleServer>, name: &str) -> bool {
@@ -100,34 +80,56 @@ impl Server {
     }
 
     /// Unpin what legacy subscriptions pinned (the connection ended).
-    pub async fn release(&self) {
-        let notes = std::mem::take(&mut self.legacy.lock().unwrap().subscribed);
-        for url in notes {
-            self.tools.unpin(&url).await;
-        }
+    pub fn release(&self) {
+        let guards = std::mem::take(&mut self.legacy.lock().unwrap().subscribed);
+        drop(guards);
     }
 
-    fn tool_json(t: &ToolDef) -> Value {
-        let mut annotations =
-            json!({ "title": t.title, "readOnlyHint": t.annotations.read_only, "openWorldHint": true });
+    fn server_config(&self, enabled: &[&ToolDef]) -> ServerConfig {
+        let has = |name: &str| enabled.iter().any(|t| t.name == name);
+        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        if has("read_note") {
+            // Over HTTP requests have no connection to subscribe on.
+            let mut resources = ResourcesCapability::default();
+            resources.subscribe = Some(!self.http);
+            resources.list_changed = Some(false);
+            capabilities.resources = Some(resources);
+        }
+        if has("wait_for_change") && has("edit_note") {
+            capabilities.prompts = Some(PromptsCapability::default());
+        }
+        if self.tools.channel.is_some() {
+            let mut experimental = ExperimentalCapabilities::new();
+            experimental.insert("claude/channel".into(), JsonObject::new());
+            capabilities.experimental = Some(experimental);
+        }
+        ServerConfig::new(capabilities)
+            .with_protocol_version(self.newest())
+            .with_server_info(
+                Implementation::new("hedgesync", env!("CARGO_PKG_VERSION"))
+                    .with_title("HedgeDoc (hedgesync)")
+                    .with_website_url("https://github.com/tionis/hedgesync"),
+            )
+            .with_instructions(instructions(&self.tools, enabled))
+    }
+
+    fn tool(t: &ToolDef) -> Tool {
+        let mut annotations = ToolAnnotations::with_title(t.title).read_only(t.annotations.read_only).open_world(true);
         if let Some(d) = t.annotations.destructive {
-            annotations["destructiveHint"] = json!(d);
+            annotations = annotations.destructive(d);
         }
         if let Some(i) = t.annotations.idempotent {
-            annotations["idempotentHint"] = json!(i);
+            annotations = annotations.idempotent(i);
         }
-        let mut v = json!({
-            "name": t.name, "title": t.title, "description": t.description,
-            "inputSchema": t.input_schema, "annotations": annotations,
-        });
+        let mut tool = Tool::new(t.name, t.description, Arc::clone(&t.input_schema))
+            .with_title(t.title)
+            .with_annotations(annotations);
         if let Some(o) = &t.output_schema {
-            v["outputSchema"] = o.clone();
+            tool = tool.with_raw_output_schema(Arc::clone(o));
         }
-        v
+        tool
     }
-}
 
-impl Server {
     /// Claude Code does not register a channel that negotiates 2026-07-28
     /// (https://code.claude.com/docs/en/channels), so a channel server
     /// speaks the 2025 revisions only.
@@ -141,31 +143,34 @@ impl Server {
 }
 
 impl ServerHandler for Server {
-    fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {
-        std::borrow::Cow::Borrowed(ProtocolVersion::known_up_to(&self.newest()))
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(ProtocolVersion::known_up_to(&self.newest()))
     }
 
     fn get_info(&self) -> ServerConfig {
-        let mut capabilities = json!({ "tools": {} });
-        if self.has("read_note") {
-            // Over HTTP requests have no connection to subscribe on.
-            capabilities["resources"] = json!({ "subscribe": !self.http, "listChanged": false });
-        }
-        if self.has_prompt() {
-            capabilities["prompts"] = json!({});
-        }
-        if self.tools.channel.is_some() {
-            capabilities["experimental"] = json!({ "claude/channel": {} });
-        }
-        model(json!({
-            "protocolVersion": self.newest(),
-            "capabilities": capabilities,
-            "serverInfo": {
-                "name": "hedgesync", "title": "HedgeDoc (hedgesync)", "version": env!("CARGO_PKG_VERSION"),
-                "websiteUrl": "https://github.com/tionis/hedgesync",
-            },
-            "instructions": instructions(&self.tools, &self.enabled),
-        }))
+        let enabled: Vec<&ToolDef> = self.tools.enabled().iter().collect();
+        self.server_config(&enabled)
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let negotiated = self.negotiate_initialize(&request)?;
+        Ok(self.server_config(&self.scoped(&context)).with_protocol_version(negotiated.protocol_version))
+    }
+
+    async fn discover(&self, context: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.server_config(&self.scoped(&context)),
+        ))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.enabled().iter().find(|t| t.name == name).map(Self::tool)
     }
 
     async fn list_tools(
@@ -173,8 +178,8 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools: Vec<Value> = self.scoped(&context).into_iter().map(Self::tool_json).collect();
-        Ok(model(complete(json!({ "tools": tools }))))
+        let tools = self.scoped(&context).into_iter().map(Self::tool).collect();
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -191,9 +196,11 @@ impl ServerHandler for Server {
         let run = ToolRun {
             cancel: context.ct.clone(),
             progress: Box::new(move |progress, total, message| {
-                let Some(token) = &progress_token else { return };
-                let param =
-                    model(json!({ "progressToken": token, "progress": progress, "total": total, "message": message }));
+                let Some(token) = progress_token.clone() else { return };
+                let mut param = ProgressNotificationParam::new(token, progress as f64).with_message(message);
+                if let Some(total) = total {
+                    param = param.with_total(total as f64);
+                }
                 let peer = peer.clone();
                 tokio::spawn(async move {
                     let _ = peer.notify_progress(param).await;
@@ -201,15 +208,15 @@ impl ServerHandler for Server {
             }),
         };
         // Agents see the message and can correct themselves.
-        let result: CallToolResult = match self.tools.call(tool.name, &args, &run).await {
+        let result = match self.tools.call(tool.name, &args, &run).await {
             Ok(r) => {
-                let mut v = json!({ "content": [{ "type": "text", "text": r.text }] });
-                if let (true, Some(s)) = (tool.output_schema.is_some(), r.structured) {
-                    v["structuredContent"] = s;
+                let mut res = CallToolResult::success(vec![ContentBlock::text(r.text)]);
+                if tool.output_schema.is_some() {
+                    res.structured_content = r.structured;
                 }
-                model(complete(v))
+                res
             }
-            Err(e) => model(complete(json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true }))),
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e.0)]),
         };
         Ok(result.into())
     }
@@ -220,35 +227,43 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         if !self.scoped_has(&context, "read_note") {
-            return Ok(model(complete(json!({ "resources": [] }))));
+            return Ok(ListResourcesResult::default());
         }
         let notes: Vec<(String, String)> = match self.tools.history(None).await {
             Ok((_, notes)) => notes.into_iter().map(|n| (n.title, n.url)).collect(),
-            // No default server or no login: only the open notes are listed.
-            Err(_) => self.tools.open_notes().await.into_iter().map(|u| (u.clone(), u)).collect(),
+            // No default server or no login: list open notes and any --note allowlist.
+            Err(_) => {
+                let mut urls: BTreeSet<String> = self.tools.open_notes().await.into_iter().collect();
+                if let Some(allowed) = &self.tools.allowed_notes {
+                    urls.extend(allowed.iter().cloned());
+                }
+                urls.into_iter().map(|u| (u.clone(), u)).collect()
+            }
         };
-        let resources: Vec<Value> = notes
+        let resources = notes
             .into_iter()
             .take(100)
-            .map(|(title, url)| json!({ "uri": url, "name": title, "mimeType": "text/markdown" }))
+            .map(|(title, url)| Resource::new(url, title).with_mime_type("text/markdown"))
             .collect();
-        Ok(model(complete(json!({ "resources": resources }))))
+        Ok(ListResourcesResult::with_all_items(resources))
     }
 
     async fn list_resource_templates(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        let templates = if self.has("read_note") {
-            json!([{
-                "uriTemplate": "{+url}", "name": "note", "title": "HedgeDoc note", "mimeType": "text/markdown",
-                "description": "A note's live Markdown text, by its URL. Subscribe to be told when people change it.",
-            }])
+        let templates = if self.scoped_has(&context, "read_note") {
+            vec![ResourceTemplate::new("{+url}", "note")
+                .with_title("HedgeDoc note")
+                .with_mime_type("text/markdown")
+                .with_description(
+                    "A note's live Markdown text, by its URL. Subscribe to be told when people change it.",
+                )]
         } else {
-            json!([])
+            Vec::new()
         };
-        Ok(model(complete(json!({ "resourceTemplates": templates }))))
+        Ok(ListResourceTemplatesResult::with_all_items(templates))
     }
 
     async fn read_resource(
@@ -263,52 +278,64 @@ impl ServerHandler for Server {
         if self.http {
             self.tools.keep_open(&url, HTTP_RESOURCE_KEEP).await;
         }
-        let result: rmcp::model::ReadResourceResult = model(complete(json!({
-            "contents": [{ "uri": url, "mimeType": "text/markdown", "text": text, "_meta": { "title": title } }],
-        })));
-        Ok(result.into())
+        let mut meta = MetaObject::new();
+        meta.0.insert("title".into(), Value::String(title));
+        let contents = ResourceContents::text(text, url).with_mime_type("text/markdown").with_meta(meta);
+        Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
     fn accepted_subscription_filter(&self, requested: &SubscriptionFilter) -> Option<SubscriptionFilter> {
-        if !self.has("read_note") {
+        if self.http || !self.has("read_note") {
             return None;
         }
-        // Notes this server gives access to; the rest are dropped from the filter.
+        // Keep the requested URIs verbatim so rmcp's filter intersection matches;
+        // invalid or disallowed notes are dropped.
         let notes: Vec<String> = requested
             .resource_subscriptions
             .iter()
             .flatten()
-            .filter_map(|uri| self.tools.note_url(uri).ok().map(|n| n.url()))
+            .filter(|uri| self.tools.note_url(uri).is_ok())
+            .cloned()
             .collect();
-        Some(model(json!({ "resourceSubscriptions": notes })))
+        let mut builder = SubscriptionFilter::builder();
+        if !notes.is_empty() {
+            builder = builder.resource_subscriptions(notes);
+        }
+        Some(builder.build())
     }
 
     /// A 2026-07-28 subscription: keep its notes open and report their changes.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let wanted: BTreeSet<String> = context.accepted().resource_subscriptions.iter().flatten().cloned().collect();
-        let mut changes = self.tools.subscribe_changes();
-        let mut pinned = Vec::new();
-        for url in &wanted {
-            if let Ok(u) = self.tools.pin(url).await {
-                pinned.push(u);
+        let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+        for uri in context.accepted().resource_subscriptions.iter().flatten() {
+            if let Ok(note) = self.tools.note_url(uri) {
+                wanted.entry(note.url()).or_default().push(uri.clone());
             }
         }
-        loop {
+        let mut changes = self.tools.subscribe_changes();
+        let mut _pinned = Vec::new();
+        for url in wanted.keys() {
+            if let Ok(guard) = self.tools.pin(url).await {
+                _pinned.push(guard);
+            }
+        }
+        'listen: loop {
             tokio::select! {
                 _ = context.cancelled() => break,
                 changed = changes.recv() => match changed {
-                    Ok(url) if wanted.contains(&url) => {
-                        if context.sink().notify_resource_updated(url).await.is_err() {
-                            break;
+                    Ok(url) => {
+                        if let Some(uris) = wanted.get(&url) {
+                            for uri in uris {
+                                if context.sink().notify_resource_updated(uri.clone()).await.is_err() {
+                                    break 'listen;
+                                }
+                            }
                         }
                     }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => break,
                 },
             }
-        }
-        for url in pinned {
-            self.tools.unpin(&url).await;
         }
         Ok(())
     }
@@ -319,14 +346,35 @@ impl ServerHandler for Server {
         request: SubscribeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        if self.http || !self.has("read_note") {
+        if self.http || !self.scoped_has(&context, "read_note") {
             return Err(invalid("Subscriptions need a connection (stdio, or subscriptions/listen)"));
         }
         let url = self.tools.note_url(&request.uri).map_err(|e| invalid(e.0))?.url();
-        let new = !self.legacy.lock().unwrap().subscribed.contains(&url);
-        if new {
-            self.tools.pin(&url).await.map_err(|e| invalid(e.0))?;
-            self.legacy.lock().unwrap().subscribed.insert(url);
+        let needs_pin = {
+            let mut legacy = self.legacy.lock().unwrap();
+            if let Some((uris, _)) = legacy.subscribed.get_mut(&url) {
+                uris.insert(request.uri.clone());
+                false
+            } else {
+                true
+            }
+        };
+        if needs_pin {
+            let guard = self.tools.pin(&url).await.map_err(|e| invalid(e.0))?;
+            let duplicate = {
+                let mut legacy = self.legacy.lock().unwrap();
+                match legacy.subscribed.entry(url) {
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        e.get_mut().0.insert(request.uri);
+                        Some(guard)
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert((BTreeSet::from([request.uri]), guard));
+                        None
+                    }
+                }
+            };
+            drop(duplicate);
         }
         // One forwarder per connection, for the notes it subscribed to.
         let start = !std::mem::replace(&mut self.legacy.lock().unwrap().forwarding, true);
@@ -334,21 +382,28 @@ impl ServerHandler for Server {
             let (legacy, peer, mut changes) =
                 (self.legacy.clone(), context.peer.clone(), self.tools.subscribe_changes());
             tokio::spawn(async move {
-                loop {
+                'forward: loop {
                     match changes.recv().await {
                         Ok(url) => {
-                            if !legacy.lock().unwrap().subscribed.contains(&url) {
-                                continue;
-                            }
-                            let param = model(json!({ "uri": url }));
-                            if peer.notify_resource_updated(param).await.is_err() {
-                                break;
+                            let uris: Vec<String> = legacy
+                                .lock()
+                                .unwrap()
+                                .subscribed
+                                .get(&url)
+                                .map(|(u, _)| u.iter().cloned().collect())
+                                .unwrap_or_default();
+                            for uri in uris {
+                                let param = ResourceUpdatedNotificationParam::new(uri);
+                                if peer.notify_resource_updated(param).await.is_err() {
+                                    break 'forward;
+                                }
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(_) => break,
                     }
                 }
+                legacy.lock().unwrap().forwarding = false;
             });
         }
         Ok(())
@@ -362,10 +417,24 @@ impl ServerHandler for Server {
     ) -> Result<(), ErrorData> {
         let Ok(note) = self.tools.note_url(&request.uri) else { return Ok(()) };
         let url = note.url();
-        let removed = self.legacy.lock().unwrap().subscribed.remove(&url);
-        if removed {
-            self.tools.unpin(&url).await;
-        }
+        let removed = {
+            let mut legacy = self.legacy.lock().unwrap();
+            let remove_entry = match legacy.subscribed.get_mut(&url) {
+                Some((uris, _)) => {
+                    if !uris.remove(&request.uri) && request.uri == url {
+                        uris.clear();
+                    }
+                    uris.is_empty()
+                }
+                None => false,
+            };
+            if remove_entry {
+                legacy.subscribed.remove(&url)
+            } else {
+                None
+            }
+        };
+        drop(removed);
         Ok(())
     }
 
@@ -375,18 +444,23 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
         let prompts = if self.scoped_prompt(&context) {
-            json!([{
-                "name": "work_in_note", "title": "Work with people in a note",
-                "description": "Stay in a HedgeDoc note and do what people ask for in it, e.g. when they write \"@agent please summarize this\".",
-                "arguments": [
-                    { "name": "url", "description": "The note's URL", "required": true },
-                    { "name": "mention", "description": "What people write to address you (default \"@agent\")", "required": false },
-                ],
-            }])
+            vec![Prompt::new(
+                "work_in_note",
+                Some(
+                    "Stay in a HedgeDoc note and do what people ask for in it, e.g. when they write \"@agent please summarize this\".",
+                ),
+                Some(vec![
+                    PromptArgument::new("url").with_description("The note's URL").with_required(true),
+                    PromptArgument::new("mention")
+                        .with_description("What people write to address you (default \"@agent\")")
+                        .with_required(false),
+                ]),
+            )
+            .with_title("Work with people in a note")]
         } else {
-            json!([])
+            Vec::new()
         };
-        Ok(model(complete(json!({ "prompts": prompts }))))
+        Ok(ListPromptsResult::with_all_items(prompts))
     }
 
     async fn get_prompt(
@@ -414,9 +488,7 @@ impl ServerHandler for Server {
             "People keep typing while you work: make small, targeted edits and read the note again if text you expected has moved.".into(),
         ]
         .join("\n");
-        let result: rmcp::model::GetPromptResult = model(complete(json!({
-            "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
-        })));
+        let result = GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]);
         Ok(result.into())
     }
 }

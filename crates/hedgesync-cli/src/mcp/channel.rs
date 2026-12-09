@@ -102,17 +102,20 @@ impl Replies {
     /// `last`: interim text (progress), the request stays open.
     pub fn reply(&self, id: &str, text: &str, last: bool) -> Result<String, String> {
         if !last {
-            let pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap();
             if let Some(p) = pending.get(id) {
                 return match p.chunks.send(text.to_owned()) {
                     Ok(()) => Ok(format!(
                         "Shown in {} as interim text; call reply again with the answer (final defaults to true).",
                         p.note
                     )),
-                    Err(_) => Err(format!(
-                        "The request in {} is no longer waiting (its placeholder was deleted, or the note closed).",
-                        p.note
-                    )),
+                    Err(_) => {
+                        let note = p.note.clone();
+                        pending.remove(id);
+                        Err(format!(
+                            "The request in {note} is no longer waiting (its placeholder was deleted, or the note closed)."
+                        ))
+                    }
                 };
             }
         }
@@ -291,5 +294,13 @@ mod tests {
         assert!(got.try_recv().is_err());
         assert_eq!(outcome.blocking_recv().unwrap(), Ok(()));
         assert!(replies.reply(&id, "again", true).unwrap_err().contains("none are waiting"));
+
+        // A dead interim reply removes the dropped request from pending.
+        let (chunks, got) = mpsc::unbounded_channel();
+        let (done, _) = oneshot::channel();
+        let dead = replies.add("u", Ask { key: "k2".into(), request: "q2".into(), user: None, chunks, done });
+        drop(got);
+        assert!(replies.reply(&dead, "still working", false).unwrap_err().contains("no longer waiting"));
+        assert!(replies.reply("r99", "x", true).unwrap_err().contains("none are waiting"));
     }
 }

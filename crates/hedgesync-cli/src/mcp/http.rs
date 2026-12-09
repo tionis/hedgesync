@@ -153,7 +153,7 @@ pub async fn serve(tools: Arc<Tools>, options: HttpOptions) -> Result<Running, S
     let public = options.public_url.clone().unwrap_or_else(|| format!("http://{host_part}:{port}"));
     let base =
         url::Url::parse(public.trim_end_matches('/')).map_err(|_| format!("Invalid --public-url \"{public}\""))?;
-    if base.path() != "/" || base.query().is_some() {
+    if base.path() != "/" || base.query().is_some() || base.fragment().is_some() {
         return Err("--public-url must be an origin, such as https://mcp.example.com (no path)".into());
     }
     let origin = base.origin().ascii_serialization();
@@ -197,12 +197,8 @@ pub async fn serve(tools: Arc<Tools>, options: HttpOptions) -> Result<Running, S
         }
         _ => config.disable_allowed_hosts(),
     };
-    let server_tools = tools.clone();
-    let mcp = StreamableHttpService::new(
-        move || Ok(Server::new(server_tools.clone(), None, true)),
-        Arc::new(LocalSessionManager::default()),
-        config,
-    );
+    let server = Server::new(tools, true);
+    let mcp = StreamableHttpService::new(move || Ok(server.clone()), Arc::new(LocalSessionManager::default()), config);
     let oauth = match &auth {
         Auth::Signin(o) => Some(o.clone()),
         _ => None,

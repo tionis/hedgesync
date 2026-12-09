@@ -25,11 +25,15 @@
 
 ### Fixed
 
-- `mcp`: results carry the `resultType: "complete"` discriminator that peers
-  on protocol revision 2026-07-28 require. Clients that probe with
-  `server/discover` and then speak that revision (OpenCode's default `auto`
-  negotiation) rejected `tools/list` for the missing field; peers on the
-  older `initialize` handshake still get it stripped.
+- `mcp`: build protocol types through `rmcp`'s constructors instead of
+  hand-rolled JSON, so results carry the `resultType: "complete"`
+  discriminator that peers on protocol revision 2026-07-28 require (peers
+  on the older `initialize` handshake still get it stripped). Also fix
+  `subscriptions/listen` with non-canonical note URLs and reject it cleanly
+  over stateless HTTP, scope `initialize`/`server/discover` capabilities,
+  instructions and `resources/templates/list` to the HTTP OAuth token's
+  scopes, list `--note` notes from `resources/list` without a login, and
+  clamp `wait_for_change`'s `settle_seconds` so huge values cannot panic.
 
 ## 3.3.1 (2026-12-04)
 

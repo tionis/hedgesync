@@ -215,6 +215,10 @@ fn tools_read_edit_and_wait() {
     assert!(structured["diff"].as_str().unwrap().contains("+@agent please"), "{structured}");
     let (text, structured, _) = mcp.call("wait_for_change", json!({ "url": url, "timeout_seconds": 0.3 }));
     assert_eq!(structured["changed"], false, "{text}");
+    // Huge settle_seconds must not panic Duration::from_secs_f64.
+    let (text, structured, error) =
+        mcp.call("wait_for_change", json!({ "url": url, "timeout_seconds": 0.05, "settle_seconds": 1e30 }));
+    assert!(!error && structured["changed"] == false, "{text}");
 
     let (text, _, error) = mcp.call("append_to_note", json!({ "url": url, "text": "done" }));
     assert!(!error, "{text}");
@@ -390,6 +394,51 @@ fn subscribed_notes_report_changes() {
 }
 
 #[test]
+fn subscriptions_listen_accepts_non_canonical_uri_on_2026() {
+    let server = TestServer::start();
+    server.add_note("sub", "start");
+    let raw_uri = format!("{}/sub?edit", server.url());
+    let mut mcp = Mcp::start_2026(&[]);
+    let id = mcp.next_id;
+    mcp.next_id += 1;
+    mcp.send(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "subscriptions/listen",
+        "params": { "notifications": { "resourceSubscriptions": [raw_uri] } }
+    }));
+    let ack = mcp.wait_notification("notifications/subscriptions/acknowledged");
+    assert_eq!(ack["params"]["notifications"]["resourceSubscriptions"], json!([raw_uri]), "{ack}");
+    // Wait until listen() has finished opening and pinning the note (it shows up in resources/list once open).
+    let canonical = format!("{}/sub", server.url());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let list = mcp.request("resources/list", json!({}));
+        if list["result"]["resources"].as_array().is_some_and(|a| a.iter().any(|r| r["uri"] == canonical)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "listen never opened the note: {list}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    server.edit("sub", "start, changed");
+    let n = mcp.wait_notification("notifications/resources/updated");
+    assert_eq!(n["params"]["uri"], raw_uri, "{n}");
+    mcp.notify("notifications/cancelled", json!({ "requestId": id }));
+}
+
+#[test]
+fn resources_list_includes_allowed_notes_without_login() {
+    let server = TestServer::start();
+    server.add_note("a", "note a");
+    let a = format!("{}/a", server.url());
+    let mut mcp = Mcp::start(&["--note", &a], None);
+    let res = mcp.request("resources/list", json!({}));
+    let uris: Vec<&str> =
+        res["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
+    assert_eq!(uris, [a.as_str()]);
+}
+
+#[test]
 fn limited_servers() {
     let server = TestServer::start();
     server.sign_in("s1", "ann");
@@ -490,8 +539,10 @@ impl HttpMcp {
             .post(&self.url)
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2025-06-18")
             .body(body.to_string());
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("mcp-protocol-version")) {
+            req = req.header("mcp-protocol-version", "2025-06-18");
+        }
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -534,6 +585,22 @@ fn http_on_loopback_without_auth() {
     let (status, _) =
         mcp.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[("host", "evil.example")]);
     assert!(status >= 400, "foreign host answered with {status}");
+    // subscriptions/listen is rejected cleanly over stateless HTTP instead of hanging.
+    let (status, reply) = mcp.post(
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "subscriptions/listen",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+                "notifications": { "resourceSubscriptions": ["https://md.example.com/a"] },
+            },
+        }),
+        &[("mcp-protocol-version", "2026-07-28"), ("mcp-method", "subscriptions/listen")],
+    );
+    assert_eq!(status, 404, "{reply}");
+    assert_eq!(reply["error"]["code"], -32601, "{reply}");
 }
 
 #[test]
@@ -703,9 +770,37 @@ fn http_with_oauth_and_indieauth() {
     let (status, _) = exchange(verifier);
     assert_eq!(status, 400, "codes are single use");
 
-    // The token's scope limits the tools.
+    // The token's scope limits the tools, capabilities, instructions, and templates.
     let bearer = format!("Bearer {}", tokens["access_token"].as_str().unwrap());
-    let names = mcp.tool_names(&[("authorization", bearer.as_str())]);
+    let auth = [("authorization", bearer.as_str())];
+    let (status, init) = mcp.post(
+        json!({ "jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } }),
+        &auth,
+    );
+    assert_eq!(status, 200, "{init}");
+    assert!(
+        init["result"]["capabilities"]["prompts"].is_null(),
+        "read-only token should not advertise prompts: {init}"
+    );
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("Read-only"), "{init}");
+    let (status, disc) = mcp.post(
+        json!({ "jsonrpc": "2.0", "id": 11, "method": "server/discover", "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        } } }),
+        &[
+            ("authorization", bearer.as_str()),
+            ("mcp-protocol-version", "2026-07-28"),
+            ("mcp-method", "server/discover"),
+        ],
+    );
+    assert_eq!(status, 200, "{disc}");
+    assert!(
+        disc["result"]["_meta"]["io.modelcontextprotocol/serverCapabilities"]["prompts"].is_null(),
+        "read-only discover should not advertise prompts: {disc}"
+    );
+    let names = mcp.tool_names(&auth);
     assert_eq!(names, ["list_notes", "search_notes", "read_note", "wait_for_change"]);
 
     // Refresh tokens rotate.

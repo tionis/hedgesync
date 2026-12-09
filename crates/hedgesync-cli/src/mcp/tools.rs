@@ -127,8 +127,8 @@ pub struct ToolDef {
     pub title: &'static str,
     pub group: Group,
     pub description: &'static str,
-    pub input_schema: Value,
-    pub output_schema: Option<Value>,
+    pub input_schema: Arc<serde_json::Map<String, Value>>,
+    pub output_schema: Option<Arc<serde_json::Map<String, Value>>>,
     pub annotations: Annotations,
 }
 
@@ -166,7 +166,24 @@ struct Note {
     keep_until: Mutex<Instant>,
 }
 
+/// Keeps a note's session open (and reporting changes) until dropped.
+pub struct PinGuard {
+    note: Arc<Note>,
+}
+
+impl Drop for PinGuard {
+    fn drop(&mut self) {
+        let _ = self.note.pinned.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| p.checked_sub(1));
+        self.note.touch(IDLE);
+    }
+}
+
 impl Note {
+    fn pin(self: &Arc<Self>) -> PinGuard {
+        self.pinned.fetch_add(1, Ordering::SeqCst);
+        PinGuard { note: Arc::clone(self) }
+    }
+
     fn snapshot(&self) -> Snapshot {
         self.state.borrow().clone()
     }
@@ -422,9 +439,9 @@ pub struct NoteEntry {
 pub struct Tools {
     ctx: Context,
     default_server: Option<String>,
-    groups: BTreeSet<Group>,
     /// Normalized URLs of the only notes allowed, or None for any.
     pub allowed_notes: Option<BTreeSet<String>>,
+    enabled: Vec<ToolDef>,
     open: tokio::sync::Mutex<HashMap<String, Arc<Note>>>,
     changes: broadcast::Sender<String>,
     pub channel: Option<ChannelInfo>,
@@ -432,12 +449,19 @@ pub struct Tools {
 
 impl Tools {
     pub fn new(ctx: Context, options: ToolOptions) -> Arc<Self> {
-        let groups = if options.groups.is_empty() { Group::ALL.into() } else { options.groups.into_iter().collect() };
+        let groups: BTreeSet<Group> =
+            if options.groups.is_empty() { Group::ALL.into() } else { options.groups.into_iter().collect() };
+        let allowed_notes = options.notes.filter(|n| !n.is_empty());
+        let enabled = definitions()
+            .into_iter()
+            .filter(|t| groups.contains(&t.group) && !(t.name == "create_note" && allowed_notes.is_some()))
+            .filter(|t| t.name != "reply" || options.channel.is_some())
+            .collect();
         Arc::new(Tools {
             ctx,
             default_server: options.default_server,
-            groups,
-            allowed_notes: options.notes.filter(|n| !n.is_empty()),
+            allowed_notes,
+            enabled,
             open: tokio::sync::Mutex::new(HashMap::new()),
             changes: broadcast::channel(256).0,
             channel: options.channel,
@@ -445,12 +469,8 @@ impl Tools {
     }
 
     /// The tools this server offers, given its groups and note list.
-    pub fn enabled(&self) -> Vec<ToolDef> {
-        definitions()
-            .into_iter()
-            .filter(|t| self.groups.contains(&t.group) && !(t.name == "create_note" && self.allowed_notes.is_some()))
-            .filter(|t| t.name != "reply" || self.channel.is_some())
-            .collect()
+    pub fn enabled(&self) -> &[ToolDef] {
+        &self.enabled
     }
 
     /// Open notes' URLs as they change (debounced), by anyone.
@@ -562,19 +582,11 @@ impl Tools {
         }
     }
 
-    /// Keep a note's session open (and its changes reported) until unpin.
-    pub async fn pin(&self, url: &str) -> ToolResultT<String> {
+    /// Keep a note's session open (and its changes reported) until the
+    /// returned guard is dropped.
+    pub async fn pin(&self, url: &str) -> ToolResultT<PinGuard> {
         let note = self.session(url).await?;
-        note.pinned.fetch_add(1, Ordering::SeqCst);
-        Ok(note.url.clone())
-    }
-
-    pub async fn unpin(&self, url: &str) {
-        let Ok(r) = self.note_url(url) else { return };
-        if let Some(n) = self.open.lock().await.get(&r.url()) {
-            let _ = n.pinned.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| p.checked_sub(1));
-            n.touch(IDLE);
-        }
+        Ok(note.pin())
     }
 
     /// Flush and close every session.
@@ -696,7 +708,7 @@ impl Tools {
                 let opened = if n.last_opened.is_empty() {
                     String::new()
                 } else {
-                    format!(" (opened {})", n.last_opened[..16].replace('T', " "))
+                    format!(" (opened {})", n.last_opened.get(..16).unwrap_or(&n.last_opened).replace('T', " "))
                 };
                 format!("{}{} — {}{tags}{opened}", if n.pinned { "★ " } else { "" }, n.title, n.url)
             })
@@ -1099,9 +1111,12 @@ impl Tools {
 
     async fn wait_for_change(&self, a: &Value, run: &ToolRun) -> ToolResultT<ToolResult> {
         let note = self.session(required(a, "url", false)?).await?;
-        let timeout =
-            Duration::from_secs_f64(a["timeout_seconds"].as_f64().filter(|t| *t > 0.0).unwrap_or(120.0).min(600.0));
-        let settle = Duration::from_secs_f64(a["settle_seconds"].as_f64().unwrap_or(2.0).max(0.0));
+        let timeout = Duration::from_secs_f64(
+            a["timeout_seconds"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(120.0).min(600.0),
+        );
+        let settle = Duration::from_secs_f64(
+            a["settle_seconds"].as_f64().filter(|t| t.is_finite()).unwrap_or(2.0).clamp(0.0, 600.0),
+        );
         let until_raw = arg_str(a, "until")?.filter(|s| !s.is_empty()).map(str::to_owned);
         let until = until_raw.as_ref().map(|s| s.to_lowercase());
         let mut state = note.state.clone();
@@ -1109,7 +1124,7 @@ impl Tools {
         let mut authors: Vec<String> = Vec::new();
         let seen = note.seen.lock().unwrap().clone();
         let ready = |text: &str| text != seen && until.as_ref().is_none_or(|u| text.to_lowercase().contains(u));
-        note.pinned.fetch_add(1, Ordering::SeqCst); // no idle close while we wait
+        let _pin = note.pin(); // no idle close while we wait (also unpins if dropped)
         let deadline = Instant::now() + timeout;
         let mut settle_at: Option<Instant> = ready(&state.borrow().text).then(|| Instant::now() + settle);
         let changed = loop {
@@ -1133,8 +1148,7 @@ impl Tools {
                 }
             }
         };
-        note.pinned.fetch_sub(1, Ordering::SeqCst);
-        note.touch(IDLE);
+        drop(_pin);
         if !changed {
             let waiting = until_raw.map(|u| format!(" (waiting for \"{u}\")")).unwrap_or_default();
             return Ok(ToolResult {
@@ -1156,8 +1170,20 @@ impl Tools {
     }
 }
 
-fn schema(properties: Value, required: &[&str]) -> Value {
-    json!({ "type": "object", "properties": properties, "required": required })
+fn schema_obj(properties: Value, required: &[&str]) -> serde_json::Map<String, Value> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("type".into(), json!("object"));
+    obj.insert("properties".into(), properties);
+    obj.insert("required".into(), json!(required));
+    obj
+}
+
+fn schema(properties: Value, required: &[&str]) -> Arc<serde_json::Map<String, Value>> {
+    Arc::new(schema_obj(properties, required))
+}
+
+fn sub_schema(properties: Value, required: &[&str]) -> Value {
+    Value::Object(schema_obj(properties, required))
 }
 
 const NOTE_URL: &str = "Note URL, e.g. https://md.example.com/abc123";
@@ -1193,7 +1219,7 @@ pub fn definitions() -> Vec<ToolDef> {
             output_schema: Some(schema(
                 json!({
                     "server": { "type": "string" }, "total": { "type": "number" },
-                    "notes": { "type": "array", "items": schema(json!({
+                    "notes": { "type": "array", "items": sub_schema(json!({
                         "title": { "type": "string" }, "url": { "type": "string" }, "tags": strings,
                         "pinned": { "type": "boolean" }, "last_opened": { "type": "string" },
                     }), &["title", "url", "tags", "pinned", "last_opened"]) },
@@ -1221,9 +1247,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 json!({
                     "searched": { "type": "number" },
                     "found": { "type": "number", "description": "With query: how many notes match in all" },
-                    "results": { "type": "array", "items": schema(json!({
+                    "results": { "type": "array", "items": sub_schema(json!({
                         "title": { "type": "string" }, "url": { "type": "string" },
-                        "matches": { "type": "array", "description": "With pattern", "items": schema(json!({ "line": { "type": "number" }, "text": { "type": "string" } }), &["line", "text"]) },
+                        "matches": { "type": "array", "description": "With pattern", "items": sub_schema(json!({ "line": { "type": "number" }, "text": { "type": "string" } }), &["line", "text"]) },
                         "more": { "type": "number" },
                         "score": { "type": "number", "description": "With query: higher is better" },
                         "snippet": { "type": "string", "description": "With query: the best passage, matches in **bold**" },
@@ -1364,7 +1390,7 @@ pub fn definitions() -> Vec<ToolDef> {
 
 /// The server's instructions to agents; key words first, since clients may
 /// cut them short.
-pub fn instructions(tools: &Tools, enabled: &[ToolDef]) -> String {
+pub fn instructions(tools: &Tools, enabled: &[&ToolDef]) -> String {
     let has = |n: &str| enabled.iter().any(|t| t.name == n);
     let mut lines = vec![
         "HedgeDoc notes (collaborative Markdown), read and edited live: your edits merge with what people are typing and appear in their editors at once, with your cursor where you worked.".to_owned(),
