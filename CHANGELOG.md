@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `hedgesync agent install` (and `status`) now embed configured HedgeDoc server
+  URLs into the installed `SKILL.md` (both its YAML frontmatter `description`
+  and a `Configured servers` section), pulling from saved logins (`hedgesync
+  sessions`) for user-level installs plus any repeatable `--server <url>`
+  flags. Existing unedited user-level installs are refreshed automatically on
+  `hedgesync login --save` and `hedgesync logout`.
+
 ## 3.4.0 (2026-12-09)
 
 ### Added

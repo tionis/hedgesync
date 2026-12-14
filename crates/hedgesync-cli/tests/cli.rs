@@ -865,3 +865,71 @@ fn version_is_bare() {
     assert_eq!(hedgesync(&["--version"], None).ok().stdout(), format!("{v}\n"));
     assert_eq!(hedgesync(&["-V"], None).ok().stdout(), format!("{v}\n"));
 }
+
+#[test]
+fn agent_skill_embeds_configured_servers_and_refreshes_on_login_logout() {
+    let server = TestServer::start();
+    server.add_account("me@example.com", "secret", "u7");
+    let s = server.url();
+
+    let tmp = cookie_file().with_file_name(format!("agent-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let agents_dir = tmp.join(".agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let cookies = tmp.join("cookies.json");
+    let home = tmp.to_str().unwrap();
+
+    // 1. Install with no saved logins: SKILL.md has no Configured servers section.
+    let env = [("HOME", home), ("USERPROFILE", home), ("CLAUDE_CONFIG_DIR", "")];
+    hedgesync_with(&["agent", "install", "--for", "agents"], None, &cookies, &env).ok();
+    let skill_path = agents_dir.join("skills/hedgesync/SKILL.md");
+    let initial = std::fs::read_to_string(&skill_path).unwrap();
+    assert!(!initial.contains("Configured HedgeDoc servers:"), "{initial}");
+
+    // 2. Logging in with --save automatically refreshes the installed skill.
+    let login_env = [("HOME", home), ("USERPROFILE", home), ("CLAUDE_CONFIG_DIR", ""), ("HEDGEDOC_PASSWORD", "secret")];
+    hedgesync_with(&["login", s, "-u", "me@example.com", "--save"], None, &cookies, &login_env).ok();
+    let after_login = std::fs::read_to_string(&skill_path).unwrap();
+    assert!(after_login.contains(&format!("Configured HedgeDoc servers: {s}.")), "{after_login}");
+    assert!(after_login.contains(&format!("- {s}\n")), "{after_login}");
+    hedgesync_with(&["agent", "status", "--for", "agents"], None, &cookies, &env).ok();
+
+    // 3. Explicit --server adds extra servers alongside saved ones.
+    let custom_dir = tmp.join("custom-skill");
+    hedgesync_with(
+        &["agent", "install", "--dir", custom_dir.to_str().unwrap(), "--server", "https://md.example.org/"],
+        None,
+        &cookies,
+        &env,
+    )
+    .ok();
+    let custom_skill = std::fs::read_to_string(custom_dir.join("SKILL.md")).unwrap();
+    assert!(custom_skill.contains("https://md.example.org"), "{custom_skill}");
+    assert!(custom_skill.contains(s), "{custom_skill}");
+
+    // 4. --project install does NOT embed personal saved logins, only explicit --server.
+    let proj_dir = tmp.join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let proj_out = Command::new(env!("CARGO_BIN_EXE_hedgesync"))
+        .current_dir(&proj_dir)
+        .args(["agent", "install", "--for", "agents", "--project", "--server", "https://pad.team.example"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("HEDGESYNC_COOKIE_FILE", &cookies)
+        .env_remove("HEDGEDOC_COOKIE")
+        .output()
+        .unwrap();
+    assert!(proj_out.status.success(), "{}", String::from_utf8_lossy(&proj_out.stderr));
+    let proj_skill = std::fs::read_to_string(proj_dir.join(".agents/skills/hedgesync/SKILL.md")).unwrap();
+    assert!(proj_skill.contains("https://pad.team.example"), "{proj_skill}");
+    assert!(!proj_skill.contains(s), "project skill leaked personal login: {proj_skill}");
+
+    // 5. Logging out removes the server from the installed skill automatically.
+    hedgesync_with(&["logout", s], None, &cookies, &env).ok();
+    let after_logout = std::fs::read_to_string(&skill_path).unwrap();
+    assert!(!after_logout.contains(s), "{after_logout}");
+    assert!(!after_logout.contains("Configured HedgeDoc servers:"), "{after_logout}");
+    hedgesync_with(&["agent", "status", "--for", "agents"], None, &cookies, &env).ok();
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

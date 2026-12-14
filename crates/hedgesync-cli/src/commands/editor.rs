@@ -208,7 +208,7 @@ fn read_marker(dir: &Path) -> Option<Marker> {
     serde_json::from_slice(&std::fs::read(dir.join(MARKER)).ok()?).ok()
 }
 
-pub(crate) fn inspect(dir: &Path, files: Files) -> Inspection {
+pub(crate) fn inspect(dir: &Path, files: &[(&str, &str)]) -> Inspection {
     let mut i = Inspection {
         state: State::Missing,
         version: None,
@@ -268,7 +268,7 @@ fn prune_empty_dirs(stop: &Path, from: &Path) {
 /// that are no longer bundled.
 pub(crate) fn install(
     dir: &Path,
-    bundled: Files,
+    bundled: &[(&str, &str)],
     force: bool,
     spec_content: &str,
     spec_path: Option<&Path>,
@@ -331,7 +331,7 @@ pub(crate) fn install(
 }
 
 /// Remove a copy hedgesync installed (its files only; anything else added there stays).
-pub(crate) fn uninstall(dir: &Path, bundled: Files, force: bool) -> Result<()> {
+pub(crate) fn uninstall(dir: &Path, bundled: &[(&str, &str)], force: bool) -> Result<()> {
     if !dir.exists() {
         return Err(CliError::new(format!("Nothing installed at {}", dir.display())));
     }

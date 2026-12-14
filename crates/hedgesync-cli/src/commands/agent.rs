@@ -3,13 +3,14 @@
 //! written, so updates replace it and local edits are kept), and MCP server
 //! registrations for agent clients.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use serde_json::json;
 
 use crate::commands::editor::{self, Files, State};
-use crate::context::Context;
+use crate::context::{server_arg, store, Context};
 use crate::error::{CliError, Result};
 
 /// The skill's files (plugin/skills/hedgesync), by relative path.
@@ -24,8 +25,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Set up AI agents for HedgeDoc notes (skill, MCP config)
 #[derive(Args)]
 #[command(after_help = "USAGE:
-  hedgesync agent install    [--for claude|agents] [--project] [--dir <path>] [--force]
-  hedgesync agent status     [--for ...] [--project] [--dir <path>]
+  hedgesync agent install    [--for claude|agents] [--project] [--dir <path>] [--server <url>...] [--force]
+  hedgesync agent status     [--for ...] [--project] [--dir <path>] [--server <url>...]
   hedgesync agent path       [--for ...] [--project]
   hedgesync agent uninstall  [--for ...] [--project] [--dir <path>] [--force]
   hedgesync agent config <claude|codex|cursor|gemini|vscode|json> [--server <url>] [--read-only] [--note <url>...]
@@ -36,6 +37,14 @@ THE SKILL:
   notes with hedgesync: when to use it, the commands, how to edit safely
   while people type, and how to set up the MCP server. It ships inside this
   binary, so the installed copy matches it; run install again after updating.
+
+  For user-level installs (without --project), hedgesync embeds all HedgeDoc
+  servers from your saved logins (hedgesync sessions) plus any --server URLs
+  into SKILL.md's frontmatter description and body, so agents recognize those
+  domains upfront. Installed copies without local edits are refreshed
+  automatically on hedgesync login --save and hedgesync logout. With
+  --project, only explicit --server URLs are embedded so personal logins are
+  not written into a shared repository.
 
   Targets:
     claude   ~/.claude/skills/hedgesync      (Claude Code; CLAUDE_CONFIG_DIR respected)
@@ -60,7 +69,8 @@ MCP CONFIG:
 
 EXAMPLES:
   hedgesync agent install
-  hedgesync agent install --for claude --project
+  hedgesync agent install --server https://md.example.com
+  hedgesync agent install --for claude --project --server https://md.example.com
   hedgesync agent config codex --server https://md.example.com >> ~/.codex/config.toml")]
 pub struct Agent {
     /// What to do
@@ -81,9 +91,10 @@ pub struct Agent {
     /// Overwrite or remove local changes
     #[arg(long)]
     force: bool,
-    /// config: default server for the MCP server
+    /// HedgeDoc server URL to embed in the skill (repeatable; install/status)
+    /// or set as default for the MCP server (config)
     #[arg(short, long, value_name = "URL")]
-    server: Option<String>,
+    server: Vec<String>,
     /// config: only the read tools
     #[arg(long)]
     read_only: bool,
@@ -153,6 +164,128 @@ fn detect_targets(project: Option<&Path>) -> Vec<Target> {
         found.push(Target::Agents);
     }
     found
+}
+
+/// Collect saved HedgeDoc server URLs from the cookie store (sorted, normalized).
+fn saved_servers() -> Vec<String> {
+    store().and_then(|s| s.list().ok()).unwrap_or_default().into_iter().map(|(url, _)| url).collect()
+}
+
+/// Merge saved servers (unless `project` is set) with explicit `--server` flags.
+fn resolve_servers(project: bool, explicit: &[String]) -> Result<Vec<String>> {
+    let mut set = BTreeSet::new();
+    if !project {
+        for s in saved_servers() {
+            set.insert(s);
+        }
+    }
+    for raw in explicit {
+        if !raw.trim().is_empty() {
+            set.insert(server_arg(raw)?);
+        }
+    }
+    Ok(set.into_iter().collect())
+}
+
+/// Render `SKILL.md` with configured HedgeDoc server URLs embedded into both
+/// the YAML frontmatter `description` (always visible upfront to agents) and
+/// a `## Configured servers` section in the body.
+fn render_skill_md(template: &str, servers: &[String]) -> String {
+    if servers.is_empty() {
+        return template.to_owned();
+    }
+    let server_list = servers.join(", ");
+    let mut out = String::with_capacity(template.len() + server_list.len() * 2 + 128);
+    let mut in_frontmatter = false;
+    let mut frontmatter_done = false;
+    let mut patched_description = false;
+
+    for (idx, line) in template.split_inclusive('\n').enumerate() {
+        let stripped = line.trim_end_matches(['\r', '\n']);
+        let eol = &line[stripped.len()..];
+        if idx == 0 && stripped == "---" {
+            in_frontmatter = true;
+            out.push_str(line);
+            continue;
+        }
+        if in_frontmatter && !frontmatter_done {
+            if stripped == "---" {
+                frontmatter_done = true;
+                out.push_str(line);
+                continue;
+            }
+            if !patched_description && stripped.starts_with("description:") {
+                patched_description = true;
+                out.push_str(stripped);
+                out.push_str(" Configured HedgeDoc servers: ");
+                out.push_str(&server_list);
+                out.push('.');
+                out.push_str(eol);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+
+    let mut section = String::from("\n## Configured servers\n\n");
+    for s in servers {
+        section.push_str("- ");
+        section.push_str(s);
+        section.push('\n');
+    }
+
+    if let Some(pos) = out.find("\n## MCP tools or CLI?\n") {
+        out.insert_str(pos, &section);
+    } else {
+        out.push_str(&section);
+    }
+    out
+}
+
+/// Build the skill files with `SKILL.md` rendered for `servers`.
+fn render_skill_files(servers: &[String]) -> Vec<(&'static str, String)> {
+    SKILL_FILES
+        .iter()
+        .map(
+            |&(path, content)| {
+                if path == "SKILL.md" {
+                    (path, render_skill_md(content, servers))
+                } else {
+                    (path, content.to_owned())
+                }
+            },
+        )
+        .collect()
+}
+
+/// Refresh any already-installed, unedited user-level hedgesync skills so their
+/// embedded server list stays in sync with saved logins. Returns the paths that
+/// were updated.
+pub(crate) fn refresh_installed_skills() -> Vec<PathBuf> {
+    // Don't touch home-directory skills when an alternate cookie file outside
+    // HOME is in use (such as integration tests pointing at a temp store).
+    if let Some(custom) = editor::env_dir("HEDGESYNC_COOKIE_FILE") {
+        let home = editor::home();
+        if home.as_os_str().is_empty() || !custom.starts_with(&home) {
+            return Vec::new();
+        }
+    }
+    let servers = saved_servers();
+    let rendered = render_skill_files(&servers);
+    let files: Vec<(&str, &str)> = rendered.iter().map(|(p, c)| (*p, c.as_str())).collect();
+    let mut updated = Vec::new();
+    for target in detect_targets(None) {
+        let dir = skill_dir(target, None);
+        let info = editor::inspect(&dir, &files);
+        if info.state == State::Outdated
+            && info.edited.is_empty()
+            && info.missing.is_empty()
+            && editor::install(&dir, &files, false, "", None).is_ok()
+        {
+            updated.push(dir);
+        }
+    }
+    updated
 }
 
 /// A shell word, quoted if needed.
@@ -242,14 +375,17 @@ impl Agent {
                 });
             }
             Action::Status => {
-                let infos: Vec<_> = dirs.iter().map(|(t, d)| (t, d, editor::inspect(d, SKILL_FILES))).collect();
+                let servers = resolve_servers(self.project, &self.server)?;
+                let rendered = render_skill_files(&servers);
+                let files: Vec<(&str, &str)> = rendered.iter().map(|(p, c)| (*p, c.as_str())).collect();
+                let infos: Vec<_> = dirs.iter().map(|(t, d)| (t, d, editor::inspect(d, &files))).collect();
                 let installs: Vec<_> = infos
                     .iter()
                     .map(|(t, d, i)| {
                         json!({ "target": t, "dir": d, "state": i.state.name(), "version": i.version, "edited": i.edited, "missing": i.missing })
                     })
                     .collect();
-                ctx.result(json!({ "binaryVersion": VERSION, "installs": installs }), || {
+                ctx.result(json!({ "binaryVersion": VERSION, "servers": servers, "installs": installs }), || {
                     for (t, d, i) in &infos {
                         let by = i.version.as_deref().unwrap_or("an unknown version");
                         let line = match i.state {
@@ -261,6 +397,10 @@ impl Agent {
                             State::Outdated if !i.edited.is_empty() || !i.missing.is_empty() => {
                                 ctx.paint_stdout("33", &format!("installed by {by}, with local changes"))
                             }
+                            State::Outdated if by == VERSION => ctx.paint_stdout(
+                                "33",
+                                &format!("installed by {by}, out of date (run hedgesync agent install to update)"),
+                            ),
                             State::Outdated => ctx.paint_stdout(
                                 "33",
                                 &format!("installed by {by}, this binary bundles a different copy ({VERSION})"),
@@ -278,10 +418,13 @@ impl Agent {
                 }
             }
             Action::Install => {
+                let servers = resolve_servers(self.project, &self.server)?;
+                let rendered = render_skill_files(&servers);
+                let files: Vec<(&str, &str)> = rendered.iter().map(|(p, c)| (*p, c.as_str())).collect();
                 let mut installs = Vec::new();
                 for (target, dir) in &dirs {
-                    let before = editor::inspect(dir, SKILL_FILES).state;
-                    editor::install(dir, SKILL_FILES, self.force, "", None)?;
+                    let before = editor::inspect(dir, &files).state;
+                    editor::install(dir, &files, self.force, "", None)?;
                     let done = match before {
                         State::Missing => "installed",
                         State::Current => "unchanged",
@@ -295,7 +438,7 @@ impl Agent {
                         json!({ "action": done, "target": target, "dir": dir, "version": VERSION })
                     })
                     .collect();
-                ctx.result(json!({ "installs": json_installs }), || {
+                ctx.result(json!({ "servers": servers, "installs": json_installs }), || {
                     for (done, target, dir) in &installs {
                         ctx.info(&format!(
                             "{}{}",
@@ -336,7 +479,11 @@ impl Agent {
             );
         };
         let mut args = Vec::new();
-        if let Some(s) = self.server.as_deref().filter(|s| !s.is_empty()) {
+        if self.server.len() > 1 {
+            return Err(CliError::new("config accepts at most one --server")
+                .hint("Pass a single --server <url> as the MCP server's default."));
+        }
+        if let Some(s) = self.server.first().map(String::as_str).filter(|s| !s.is_empty()) {
             args.extend(["--server".to_owned(), s.to_owned()]);
         }
         if self.read_only {
@@ -416,5 +563,31 @@ mod tests {
             mcp_config("claude", &channel).unwrap().1,
             "claude mcp add hedgesync -- hedgesync mcp --channel https://md.example.com/a --questions"
         );
+    }
+
+    #[test]
+    fn renders_skill_with_configured_servers() {
+        let template = SKILL_FILES.iter().find(|(p, _)| *p == "SKILL.md").unwrap().1;
+        assert_eq!(render_skill_md(template, &[]), template);
+
+        let servers = vec!["https://md.tionis.dev".to_owned(), "https://pad.example.org".to_owned()];
+        let rendered = render_skill_md(template, &servers);
+
+        // Frontmatter description includes the configured servers.
+        let desc = rendered.lines().find(|l| l.starts_with("description:")).unwrap();
+        assert!(
+            desc.ends_with("Configured HedgeDoc servers: https://md.tionis.dev, https://pad.example.org."),
+            "unexpected description line: {desc}"
+        );
+        // Still valid frontmatter boundaries.
+        assert_eq!(rendered.lines().next(), Some("---"));
+        assert!(rendered.lines().skip(1).any(|l| l == "---"));
+
+        // Body includes the Configured servers section before MCP tools or CLI?
+        let section_pos = rendered
+            .find("\n## Configured servers\n\n- https://md.tionis.dev\n- https://pad.example.org\n")
+            .expect("missing Configured servers section");
+        let mcp_pos = rendered.find("\n## MCP tools or CLI?\n").expect("missing MCP tools section");
+        assert!(section_pos < mcp_pos);
     }
 }

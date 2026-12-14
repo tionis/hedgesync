@@ -93,9 +93,12 @@ impl Login {
             Some(browser) => self.browser_login(ctx, browser)?,
             None => self.with_password(ctx)?,
         };
-        if self.save {
+        let refreshed = if self.save {
             save(&outcome)?;
-        }
+            crate::commands::agent::refresh_installed_skills()
+        } else {
+            Vec::new()
+        };
         let path = store().map(|s| s.path().display().to_string()).unwrap_or_default();
         let data = json!({
             "method": outcome.method, "serverUrl": outcome.server, "cookie": outcome.cookie,
@@ -111,6 +114,9 @@ impl Login {
             ctx.info(&ctx.paint("32", &format!("✓ Logged in as {who}{from}")));
             if self.save {
                 ctx.info(&ctx.paint("2", &format!("Cookie saved to {path}")));
+                for dir in &refreshed {
+                    ctx.info(&ctx.paint("2", &format!("Updated hedgesync skill in {}", dir.display())));
+                }
             } else {
                 println!("{}", outcome.cookie);
             }
@@ -312,6 +318,7 @@ impl Logout {
             client.run(client.api().logout()).is_ok()
         };
         let removed = stored.is_some() && store().map(|s| s.remove(&server)).transpose()?.unwrap_or(false);
+        let refreshed = if removed { crate::commands::agent::refresh_installed_skills() } else { Vec::new() };
         ctx.result(json!({ "action": "logout", "serverUrl": server, "endedOnServer": ended, "removed": removed }), || {
             if end && !ended {
                 ctx.info(&ctx.paint("33", "Could not reach the server to end the session"));
@@ -324,11 +331,17 @@ impl Logout {
                         "2",
                         &format!("The session belongs to {b}, which stays logged in. Use --end-session to log out there too."),
                     ));
+                    for dir in &refreshed {
+                        ctx.info(&ctx.paint("2", &format!("Updated hedgesync skill in {}", dir.display())));
+                    }
                     return;
                 }
             }
             let msg = if removed { "✓ Logged out and removed the saved cookie" } else { "✓ Logged out" };
             ctx.info(&ctx.paint("32", msg));
+            for dir in &refreshed {
+                ctx.info(&ctx.paint("2", &format!("Updated hedgesync skill in {}", dir.display())));
+            }
         });
         Ok(())
     }
